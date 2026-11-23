@@ -9,7 +9,7 @@ region: nyc
 services:
   - name: web
     github:
-      repo: thrivestorm2/helopath
+      repo: thermitehash/helopath
       branch: main
       deploy_on_push: true
     dockerfile_path: Dockerfile
@@ -34,7 +34,7 @@ workers:
   # queued rebuilds, and the buttons on the Operations page (registry, sites, 90-day backfill).
   - name: worker
     github:
-      repo: thrivestorm2/helopath
+      repo: thermitehash/helopath
       branch: main
       deploy_on_push: true
     dockerfile_path: Dockerfile

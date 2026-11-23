@@ -194,7 +194,7 @@ The repository includes one sample adsb.lol trace for the tests (`tracker/tests/
 
 ## Licence
 
-Copyright © thrivestorm2 and contributors. This program is free software: you can redistribute it and/or modify it
+Copyright © thermitehash and contributors. This program is free software: you can redistribute it and/or modify it
 under the terms of the GNU Affero General Public License as published by the Free Software Foundation, version 3.
 If you run a modified version for others over a network, you must offer them its source (section 13); the app's
 footer links to the source for this reason.
