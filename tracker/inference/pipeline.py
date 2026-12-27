@@ -53,14 +53,26 @@ def site_index():
 
 
 # --- legs ------------------------------------------------------------------------
-def build_legs_for_hex(source, hexid, index, adapter=None):
-    adapter = adapter or get_adapter(source)
-    points = {}
+def _points_in_order(source, hexid, adapter):
+    """One aircraft's points in time order, a day file at a time: a busy aircraft has hundreds of thousands, too many to
+    hold at once in the worker's memory. Overlap between day files is de-duplicated (the earlier file's point is
+    kept). Each file starts later than the one before it, so points older than the next file's first are final."""
+    held = {}
     for data in rawstore.traces_for_hex(source, hexid):
-        for p in adapter.parse(data):
-            points.setdefault(p.ts_utc, p)  # de-duplicate overlap between day files
-    ordered = [points[k] for k in sorted(points)]
-    results = infer_legs(ordered, index)
+        day = list(adapter.parse(data))
+        if not day:
+            continue
+        start = min(p.ts_utc for p in day)
+        for ts in sorted(ts for ts in held if ts < start):
+            yield held.pop(ts)
+        for p in day:
+            held.setdefault(p.ts_utc, p)
+    for ts in sorted(held):
+        yield held[ts]
+
+
+def build_legs_for_hex(source, hexid, index, adapter=None):
+    results = infer_legs(_points_in_order(source, hexid, adapter or get_adapter(source)), index)
     aircraft = Aircraft.objects.filter(icao_hex=hexid).first()
     with transaction.atomic():
         Leg.objects.filter(source=source, hex=hexid).delete()
@@ -138,12 +150,14 @@ def _hints(source, hexid, legs):
     return meta, ", ".join(c for c, _ in callsigns.most_common(3))
 
 
+# From here on legs are read without their tracks (most of their size, and not used): the worker has little memory.
 def run_discovery(source):
     """Create or refresh Aircraft rows. Writes only automation-owned fields."""
     now = timezone.now()
     legs = (
         Leg.objects.filter(source=source, end_site__site_type=Site.HOSPITAL)
         .select_related("end_site")
+        .defer("simplified_track")
         .order_by("hex", "end_ts")
     )
     visits = defaultdict(list)
@@ -206,7 +220,8 @@ def infer_bases(source):
     """Inferred base = where the aircraft most often starts its first leg of the local day."""
     for a in Aircraft.objects.all():
         firsts = {}
-        legs = Leg.objects.filter(source=source, aircraft=a).select_related("start_site").order_by("start_ts")
+        legs = Leg.objects.filter(source=source, aircraft=a).select_related("start_site").defer(
+            "simplified_track").order_by("start_ts")
         for leg in legs:
             day = local_day(leg.start_ts)
             # Only the current service period: a new period must not inherit the previous base.
@@ -258,7 +273,7 @@ def _cluster_key(lat, lon, coords):
 def build_clusters(source, auto_sites=True):
     landings = Leg.objects.filter(
         source=source, end_state=Leg.LANDED, end_site__isnull=True, aircraft__status__in=Aircraft.VISIBLE
-    ).order_by("end_ts", "id")
+    ).defer("simplified_track").order_by("end_ts", "id")
     clusters = []  # [sum_lat, sum_lon, n, aircraft set, first, last]
     for leg in landings:
         for c in clusters:
@@ -420,7 +435,8 @@ def build_missions(source):
     periods = spans_by_aircraft()
     volumes = HospitalVolumes(source, periods)
     for aircraft in Aircraft.objects.filter(status__in=Aircraft.VISIBLE):
-        all_legs = list(Leg.objects.filter(source=source, aircraft=aircraft).select_related("end_site", "start_site"))
+        all_legs = list(Leg.objects.filter(source=source, aircraft=aircraft).select_related("end_site", "start_site")
+                        .defer("simplified_track"))
         # Each service period is chained on its own, from its own base; legs outside every period (before the
         # first, or after retirement) are not counted.
         for span in periods.get(aircraft.pk, []):

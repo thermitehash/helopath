@@ -1,4 +1,5 @@
 """Retained raw traces, stored as gzip blobs in the RawTrace table (guardrail 3: rebuild source)."""
+from collections.abc import Iterator
 from datetime import date
 
 from .models import RawTrace
@@ -12,10 +13,10 @@ def hexes(source: str) -> set[str]:
     return set(RawTrace.objects.filter(source=source).values_list("hex", flat=True).distinct())
 
 
-def traces_for_hex(source: str, hexid: str) -> list[bytes]:
-    """All retained traces for one aircraft, oldest day first."""
-    return [bytes(d) for d in RawTrace.objects.filter(source=source, hex=hexid).order_by("day").values_list(
-        "data", flat=True)]
+def traces_for_hex(source: str, hexid: str) -> Iterator[bytes]:
+    """All retained traces for one aircraft, oldest day first, read a few at a time."""
+    rows = RawTrace.objects.filter(source=source, hex=hexid).order_by("day").values_list("data", flat=True)
+    return (bytes(d) for d in rows.iterator(chunk_size=5))
 
 
 def latest_for_hex(source: str, hexid: str):

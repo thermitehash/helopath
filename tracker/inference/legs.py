@@ -1,7 +1,7 @@
 """Leg segmentation, end-state classification and confidence (spec section 11)."""
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from django.conf import settings
 
@@ -38,7 +38,7 @@ class LegResult:
     callsigns: set = field(default_factory=set)
 
 
-def segment(points: Iterable) -> list[RawLeg]:
+def segment(points: Iterable) -> Iterator[RawLeg]:
     """Split one aircraft's time-ordered points into airborne legs.
 
     A new leg starts when readsb's new-leg flag is set, when the gap between points
@@ -46,38 +46,39 @@ def segment(points: Iterable) -> list[RawLeg]:
     is only a hint; the gap rule handles a helicopter dropping below coverage.
     """
     gap = timedelta(minutes=settings.LEG_GAP_MINUTES)
-    legs: list[RawLeg] = []
     cur: list = []
     last_ground = None
     prev = None
 
     def close(ended_on_ground, touchdown=None):
+        """End the current run of points. Returns it in a list, or an empty list if it is too short to be a leg."""
         nonlocal cur
+        done = []
         airborne = [p for p in cur if not p.on_ground]
         if len(airborne) >= settings.LEG_MIN_AIRBORNE_POINTS:
             pts = cur + ([touchdown] if touchdown is not None else [])
             if (pts[-1].ts_utc - pts[0].ts_utc).total_seconds() >= settings.LEG_MIN_DURATION_S:
-                legs.append(RawLeg(cur[0].hex, pts, ended_on_ground, cur[0].on_ground))
+                done.append(RawLeg(cur[0].hex, pts, ended_on_ground, cur[0].on_ground))
         cur = []
+        return done
 
     for p in points:
         if prev is not None and p.ts_utc - prev.ts_utc > gap:
-            close(False)
+            yield from close(False)
             last_ground = None
         if p.on_ground:
             if cur:
-                close(True, touchdown=p)
+                yield from close(True, touchdown=p)
             last_ground = p
         else:
             if cur and p.new_leg:
-                close(False)
+                yield from close(False)
             if not cur and last_ground is not None and p.ts_utc - last_ground.ts_utc <= gap:
                 cur.append(last_ground)  # lift-off point gives the true departure location
             cur.append(p)
             last_ground = None
         prev = p
-    close(False)
-    return legs
+    yield from close(False)
 
 
 KT_PER_MPS = 1.943844
@@ -143,17 +144,19 @@ def continues(a: RawLeg, b: RawLeg) -> bool:
     return True
 
 
-def stitch(legs: list[RawLeg]) -> list[RawLeg]:
+def stitch(legs: Iterable[RawLeg]) -> Iterator[RawLeg]:
     """Rejoin consecutive legs that are one flight split by a coverage gap (see continues())."""
-    out: list[RawLeg] = []
+    prev = None
     for leg in legs:
-        if out and continues(out[-1], leg):
-            prev = out[-1]
-            out[-1] = RawLeg(prev.hex, prev.points + leg.points, leg.ended_on_ground, prev.started_on_ground,
-                             prev.gaps_bridged + leg.gaps_bridged + 1)
+        if prev is not None and continues(prev, leg):
+            prev = RawLeg(prev.hex, prev.points + leg.points, leg.ended_on_ground, prev.started_on_ground,
+                          prev.gaps_bridged + leg.gaps_bridged + 1)
         else:
-            out.append(leg)
-    return out
+            if prev is not None:
+                yield prev
+            prev = leg
+    if prev is not None:
+        yield prev
 
 
 def simplify(points, max_points):
@@ -289,6 +292,7 @@ def classify(raw: RawLeg, index: SiteIndex) -> LegResult:
 
 
 def infer_legs(points, index: SiteIndex) -> list[LegResult]:
+    """`points` may be a generator: only the leg being built and the one before it are held in memory."""
     return [classify(r, index) for r in stitch(segment(points))]
 
 

@@ -1,9 +1,11 @@
 import math
-from datetime import date
+from datetime import date, timedelta
+from unittest import mock
 
 from django.test import TestCase
 
 from tracker.geo import SiteIndex, bearing_deg, haversine_m
+from tracker.inference import pipeline
 from tracker.inference.legs import infer_legs
 from tracker.models import Leg, Site
 from tracker.sources.base import parse_readsb_trace
@@ -80,7 +82,7 @@ class StitchTests(TestCase):
         pts, _ = line(BASE, FAR_HOSPITAL, T0, takeoff=True, land=True)
         pts = drop(pts, T0 + 600, T0 + 1200)
         doc = synth.trace_doc("a1b2c3", DAY, pts)
-        self.assertEqual(len(segment(parse_readsb_trace(doc, "adsblol"))), 2)
+        self.assertEqual(len(list(segment(parse_readsb_trace(doc, "adsblol")))), 2)
 
     def test_unseen_stop_and_departure_the_other_way_stays_separate(self):
         scene = point_at(BASE, FAR_HOSPITAL, 0.4)
@@ -143,3 +145,35 @@ class StitchPagesTests(TestCase):
         self.client.force_login(User.objects.create_superuser("s", password="x"))
         self.assertContains(self.client.get("/quality/"), "Coverage gaps rejoined")
         self.assertContains(self.client.get(f"/aircraft/{a.pk}/"), "2 gaps rejoined")
+
+
+class DayAtATimeTests(TestCase):
+    """The worker has little memory: an aircraft's day files are read one after another, never all at once."""
+
+    def _files(self, days):
+        return [synth.trace_doc("a1b2c3", DAY + timedelta(days=i), line(BASE, FAR_HOSPITAL, t0, land=True)[0])
+                for i, t0 in enumerate(days)]
+
+    def _points(self, docs):
+        read = []
+
+        def traces(source, hexid):
+            for i, doc in enumerate(docs):
+                read.append(i)
+                yield doc
+        adapter = mock.Mock(parse=lambda doc: parse_readsb_trace(doc, "adsblol"))
+        with mock.patch.object(pipeline.rawstore, "traces_for_hex", traces):
+            for p in pipeline._points_in_order("adsblol", "a1b2c3", adapter):
+                yield p, len(read)
+
+    def test_overlapping_day_files_give_each_point_once_in_order(self):
+        docs = self._files([86000, 0, 50000])  # the first runs past midnight, into the second
+        docs[1]["trace"].append(list(docs[1]["trace"][-1]))  # and one point is given twice
+        got = [p.ts_utc for p, _ in self._points(docs)]
+        want = {p.ts_utc for doc in docs for p in parse_readsb_trace(doc, "adsblol")}
+        self.assertEqual(got, sorted(want))
+
+    def test_only_two_files_are_held(self):
+        docs = self._files([T0] * 6)
+        for p, files_read in self._points(docs):
+            self.assertLessEqual(files_read, (p.ts_utc.date() - DAY).days + 2)
