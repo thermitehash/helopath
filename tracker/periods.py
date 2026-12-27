@@ -1,6 +1,7 @@
 """Aircraft service periods: where an aircraft served (base, call sign, operator, program) between which dates.
 
-The current period is on the Aircraft (active_from .. active_to, or open); closed ones are ServicePeriod rows.
+The current period is on the Aircraft (active_from .. active_to, or open); closed ones are ServicePeriod rows. While its
+base is inferred, a move splits the current period: EarlierBase rows say where it was based before, and until when.
 Flights count toward the period in effect on their (local) date; flights after a retired aircraft's last day,
 or before its first period, are not counted."""
 
@@ -11,7 +12,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.db.models import Q
 
-from .models import Aircraft, ServicePeriod
+from .models import Aircraft, EarlierBase, ServicePeriod
 
 
 @dataclass
@@ -39,12 +40,24 @@ def current_span(a):
                 a.program_id, a.call_sign, current=True)
 
 
-def spans(a, past=None):
+def _current_spans(a, earlier):
+    """The current period as one span, or one per base when its inferred base has moved."""
+    now = current_span(a)
+    if a.base_id or not earlier:  # a base set by an admin holds for the whole period
+        return [now]
+    out = [Span(e.start or a.active_from, e.end, e.base, e.base.lat if e.base else e.base_lat,
+                e.base.lon if e.base else e.base_lon, True, a.operator_id, a.program_id, a.call_sign) for e in earlier]
+    now.start = earlier[-1].end + timedelta(days=1)
+    return out + [now]
+
+
+def spans(a, past=None, earlier=None):
     """The aircraft's periods, oldest first; the current one last."""
+    earlier = list(a.earlier_bases.select_related("base").order_by("end")) if earlier is None else earlier
     past = list(a.past_periods.select_related("base").order_by("end")) if past is None else past
     out = [Span(p.start, p.end, p.base, p.base.lat if p.base else p.base_lat, p.base.lon if p.base else p.base_lon,
                 p.base_inferred, p.operator_id, p.program_id, p.call_sign, period=p) for p in past]
-    return out + [current_span(a)]
+    return out + _current_spans(a, earlier)
 
 
 def span_on(span_list, day):
@@ -55,7 +68,24 @@ def span_on(span_list, day):
     return None
 
 
+def keep_earlier_bases(a):
+    """Before the inferred base stops being used (a new period starts, or an admin accepts it): make each earlier one a
+    closed period of its own, so it still holds for its dates. The current period then starts after the last."""
+    for e in [] if a.base_id else a.earlier_bases.select_related("base").order_by("end"):
+        ServicePeriod.objects.create(
+            aircraft=a, start=e.start or a.active_from, end=e.end, base=e.base, base_inferred=e.base is not None,
+            base_lat=None if e.base else e.base_lat, base_lon=None if e.base else e.base_lon,
+            call_sign=a.call_sign, operator_id=a.operator_id, program_id=a.program_id)
+        a.active_from = e.end + timedelta(days=1)
+    a.earlier_bases.all().delete()
+
+
 def _archive(a, end):
+    later = a.earlier_bases.select_related("base").filter(end__gte=end).order_by("end")
+    if a.base_id is None and later:  # closed on a date before its last move: the base it had on that date
+        a.inferred_base, a.inferred_base_lat, a.inferred_base_lon = later[0].base, later[0].base_lat, later[0].base_lon
+        later.delete()
+    keep_earlier_bases(a)
     base = a.base or a.inferred_base
     return ServicePeriod.objects.create(
         aircraft=a, start=a.active_from, end=end, base=base, base_inferred=a.base_id is None and base is not None,
@@ -103,10 +133,12 @@ def spans_by_aircraft(aircraft_ids=None):
     qs = Aircraft.objects.select_related("base", "inferred_base")
     if aircraft_ids is not None:
         qs = qs.filter(pk__in=aircraft_ids)
-    past = {}
+    past, earlier = {}, {}
+    for e in EarlierBase.objects.filter(aircraft__in=qs).select_related("base").order_by("end"):
+        earlier.setdefault(e.aircraft_id, []).append(e)
     for p in ServicePeriod.objects.filter(aircraft__in=qs).select_related("base").order_by("end"):
         past.setdefault(p.aircraft_id, []).append(p)
-    return {a.pk: spans(a, past.get(a.pk, [])) for a in qs}
+    return {a.pk: spans(a, past.get(a.pk, []), earlier.get(a.pk, [])) for a in qs}
 
 
 def confirmed_q():

@@ -1000,8 +1000,10 @@ def review_action(request, pk):
         _log(request.user, aircraft, f"Review: program set to {program or 'none'}{also}")
         messages.success(request, f"{aircraft}: program {program or 'cleared'}{also}.")
     elif action == "accept_base":
+        from .periods import keep_earlier_bases
+        keep_earlier_bases(aircraft)  # it holds from the last move on, not for the flights before it
         aircraft.base = aircraft.inferred_base
-        aircraft.save(update_fields=["base"])
+        aircraft.save(update_fields=["base", "active_from"])
         _log(request.user, aircraft, f"Review: accepted inferred base {aircraft.base}")
     elif action == "set_base":
         label = request.POST.get("base_label", "").strip()

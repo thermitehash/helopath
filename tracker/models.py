@@ -280,6 +280,21 @@ class IngestRun(models.Model):
         ordering = ["-day", "-started_at"]
 
 
+class EarlierBase(models.Model):
+    """Automation-owned: where the aircraft was based before its inferred base moved, within its current service period.
+    Used for flights on those dates while no base is set by an admin. Rebuilt by inference.pipeline.infer_bases."""
+
+    aircraft = models.ForeignKey(Aircraft, on_delete=models.CASCADE, related_name="earlier_bases")
+    start = models.DateField(null=True, help_text="Blank: since the period began.")
+    end = models.DateField()
+    base = models.ForeignKey(Site, null=True, on_delete=models.SET_NULL, related_name="+")
+    base_lat = models.FloatField()
+    base_lon = models.FloatField()
+
+    class Meta:
+        ordering = ["end"]
+
+
 class ServicePeriod(models.Model):
     """A closed period of an aircraft's service: its base, call sign, operator and program between two dates.
     The current period lives on the Aircraft itself (active_from .. active_to); closing it moves it here."""
