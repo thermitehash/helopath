@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from .inference import pipeline
 from .ingest import run_backfill, utc_today
-from .models import OpsTask, WorkerState
+from .models import IngestRun, OpsTask, WorkerState
 from .nasr import download_apt_base, extract_apt_base
 from .registry import download_registry, load_registry
 from .rules import apply_auto_confirm_rules
@@ -95,23 +95,52 @@ def queue_refresh(user=None):
         OpsTask.objects.create(kind=OpsTask.REFRESH, requested_by=user)
 
 
+NO_PROGRESS = "worker restarted during this task, with no new day finished"
+
+
+def _resume_or_give_up(task):
+    """A backfill cut short by a restart is resumed, unless it has now been cut short BACKFILL_MAX_STOPS times without
+    finishing a day in between: then it is probably what stops the worker, and as queued tasks run first it would keep
+    the nightly from ever running. Returns whether it was resumed."""
+    progressed = IngestRun.objects.filter(source=settings.PRIMARY_SOURCE, status=IngestRun.OK,
+                                          started_at__gte=task.started_at or task.requested_at).exists()
+    task.log += f"{timezone.now():%H:%M:%S} {'worker restarted during this task' if progressed else NO_PROGRESS}\n"
+    stops = 0
+    for line in reversed(task.log.splitlines()):  # how many times in a row
+        if line.endswith(NO_PROGRESS):
+            stops += 1
+        elif line.endswith("worker restarted during this task"):
+            break
+    if stops < settings.BACKFILL_MAX_STOPS:
+        task.status = OpsTask.QUEUED
+    else:
+        task.status, task.finished_at = OpsTask.FAILED, timezone.now()
+        task.log += (f"{timezone.now():%H:%M:%S} FAILED: stopped the worker {stops} times in a row. Missing days are left to "
+                     "the nightly, and the rebuild to its own retries.\n")
+    task.save(update_fields=["log", "status", "finished_at"])
+    return task.status == OpsTask.QUEUED
+
+
 def recover_interrupted():
-    """After a worker restart: resume an interrupted backfill (it is resumable, and ends with a full rebuild), run an
-    interrupted full rebuild again (see rebuilds.schedule_retry), and fail anything else. Interrupted recounts and
-    partial rebuilds are still pending, so they run again on their own."""
+    """After a worker restart: resume an interrupted backfill (it is resumable, and ends with a full rebuild) unless it
+    keeps stopping the worker, run an interrupted full rebuild again (see rebuilds.schedule_retry), and fail anything
+    else. Interrupted recounts and partial rebuilds are still pending, so they run again on their own."""
     from .models import PendingRebuild, RebuildRequest, RebuildRun
     from .rebuilds import schedule_retry
     WorkerState.get()
     WorkerState.objects.filter(pk=1).update(current="")
+    resumed = False
+    for task in OpsTask.objects.filter(status=OpsTask.RUNNING):
+        if task.kind == OpsTask.BACKFILL:
+            resumed |= _resume_or_give_up(task)
+            continue
+        task.log += f"{timezone.now():%H:%M:%S} worker restarted during this task\n"
+        task.status = OpsTask.FAILED
+        task.save(update_fields=["log", "status"])
     unfinished = RebuildRun.objects.filter(finished_at__isnull=True)
-    full = unfinished.filter(kind=PendingRebuild.FULL).exists()
-    if full and not OpsTask.objects.filter(status=OpsTask.RUNNING, kind=OpsTask.BACKFILL).exists():
+    if unfinished.filter(kind=PendingRebuild.FULL).exists() and not resumed:
         # The request behind it is replaced by the retry, so a rebuild that keeps stopping the worker backs off.
         RebuildRequest.objects.filter(processed_at__isnull=True, source=settings.PRIMARY_SOURCE).update(
             processed_at=timezone.now())
         schedule_retry("the last full rebuild was interrupted by a restart", interrupted=True)
     unfinished.update(finished_at=timezone.now(), ok=False)
-    for task in OpsTask.objects.filter(status=OpsTask.RUNNING):
-        task.log += f"{timezone.now():%H:%M:%S} worker restarted during this task\n"
-        task.status = OpsTask.QUEUED if task.kind == OpsTask.BACKFILL else OpsTask.FAILED
-        task.save(update_fields=["log", "status"])
