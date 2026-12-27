@@ -551,6 +551,10 @@ class WorkerState(models.Model):
     rules_version = models.PositiveIntegerField(default=0)
     last_overnight = models.DateField(null=True, blank=True)  # local date the overnight check last ran
     last_full_rebuild = models.DateTimeField(null=True, blank=True)
+    # Retries after a full rebuild that failed or was interrupted (tracker.rebuilds): how many have been scheduled
+    # since the last good one, and when the next is due (null: none pending).
+    rebuild_retries = models.PositiveSmallIntegerField(default=0)
+    rebuild_retry_at = models.DateTimeField(null=True, blank=True)
 
     @classmethod
     def get(cls):

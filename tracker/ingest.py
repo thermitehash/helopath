@@ -60,8 +60,10 @@ def process_rebuild_requests(progress=None):
     pending = RebuildRequest.objects.filter(processed_at__isnull=True)
     sources = set(pending.values_list("source", flat=True))
     for source in sources:
-        run_full(source, "requested by an admin", progress=progress)
-    pending.update(processed_at=timezone.now())
+        try:
+            run_full(source, "requested by an admin", progress=progress)
+        finally:  # done, or failed and waiting for its own retry (rebuilds.schedule_retry)
+            RebuildRequest.objects.filter(processed_at__isnull=True, source=source).update(processed_at=timezone.now())
     return sources
 
 
@@ -89,7 +91,8 @@ def run_backfill(days, source="adsblol", log=print):
             failures += 1
             log(f"[{done + 1}/{days}] {day}: FAILED {e}")
     log("rebuilding derived tables from retained traces…")
-    log(str(pipeline.rebuild(source)))
+    from .rebuilds import run_full
+    log(str(run_full(source, "backfill", progress=log)))
     if failures:
         raise RuntimeError(f"{failures} day(s) failed; press Backfill again to retry them")
 

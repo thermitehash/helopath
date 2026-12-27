@@ -82,9 +82,21 @@ def queue_refresh(user=None):
 
 
 def recover_interrupted():
-    """After a worker restart: resume an interrupted backfill (it is resumable); fail anything else."""
-    from .models import RebuildRun
-    RebuildRun.objects.filter(finished_at__isnull=True).update(finished_at=timezone.now(), ok=False)
+    """After a worker restart: resume an interrupted backfill (it is resumable, and ends with a full rebuild), run an
+    interrupted full rebuild again (see rebuilds.schedule_retry), and fail anything else. Interrupted recounts and
+    partial rebuilds are still pending, so they run again on their own."""
+    from .models import PendingRebuild, RebuildRequest, RebuildRun
+    from .rebuilds import schedule_retry
+    WorkerState.get()
+    WorkerState.objects.filter(pk=1).update(current="")
+    unfinished = RebuildRun.objects.filter(finished_at__isnull=True)
+    full = unfinished.filter(kind=PendingRebuild.FULL).exists()
+    if full and not OpsTask.objects.filter(status=OpsTask.RUNNING, kind=OpsTask.BACKFILL).exists():
+        # The request behind it is replaced by the retry, so a rebuild that keeps stopping the worker backs off.
+        RebuildRequest.objects.filter(processed_at__isnull=True, source=settings.PRIMARY_SOURCE).update(
+            processed_at=timezone.now())
+        schedule_retry("the last full rebuild was interrupted by a restart", interrupted=True)
+    unfinished.update(finished_at=timezone.now(), ok=False)
     for task in OpsTask.objects.filter(status=OpsTask.RUNNING):
         task.log += f"{timezone.now():%H:%M:%S} worker restarted during this task\n"
         task.status = OpsTask.QUEUED if task.kind == OpsTask.BACKFILL else OpsTask.FAILED

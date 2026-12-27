@@ -122,6 +122,10 @@ NIGHTLY_UTC_MINUTE = _env("NIGHTLY_UTC_MINUTE", 30)
 # before the next regular nightly, which starts the count again. Only days not yet ingested are scanned again.
 NIGHTLY_RETRY_FIRST_MIN = _env("NIGHTLY_RETRY_FIRST_MIN", 60)
 NIGHTLY_RETRY_MAX = _env("NIGHTLY_RETRY_MAX", 4)
+# A full rebuild that fails is retried the same way (1 h, 2 h, 4 h, 8 h); one cut short by a worker restart (a deploy)
+# runs again straight away the first time. After the last retry it waits for the overnight slot.
+REBUILD_RETRY_FIRST_MIN = _env("REBUILD_RETRY_FIRST_MIN", 60)
+REBUILD_RETRY_MAX = _env("REBUILD_RETRY_MAX", 4)
 # Rebuilds (tracker.rebuild_flag): recounts and partial rebuilds run this long after the last edit (several quick
 # edits share one run); a partial touching more than this share of aircraft waits for the overnight full rebuild.
 QUICK_UPDATE_DELAY_S = _env("QUICK_UPDATE_DELAY_S", 120)

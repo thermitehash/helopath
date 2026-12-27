@@ -7,10 +7,11 @@ from django.utils import timezone
 
 from tracker.inference import pipeline
 from tracker.inference.pipeline import PIPELINE_VERSION
-from tracker.models import (Aircraft, LandingCluster, Leg, Mission, MonthlyAggregate, PendingRebuild, RebuildRun,
-                            Site, WorkerState)
-from tracker.rebuild_flag import flag_full, flag_recount, flag_site
-from tracker.rebuilds import process_overnight, process_quick
+from tracker.models import (Aircraft, LandingCluster, Leg, Mission, MonthlyAggregate, OpsTask, PendingRebuild,
+                            RebuildRequest, RebuildRun, Site, WorkerState)
+from tracker.ops import recover_interrupted
+from tracker.rebuild_flag import flag_full, flag_recount, flag_site, full_reasons
+from tracker.rebuilds import process_overnight, process_quick, process_retry, run_full
 
 from . import test_pipeline as tp
 from .test_pipeline import AIRPORT, HOSP_B, MED, OTHER, SCENE
@@ -122,6 +123,76 @@ class OvernightTests(TestCase):
         self.rebuild.assert_not_called()
 
 
+class Killed(BaseException):
+    """Stands in for the worker being stopped part way (a deploy): nothing gets to clean up."""
+
+
+class RetryTests(TestCase):
+    """A full rebuild that fails or is cut short is never forgotten."""
+
+    def setUp(self):
+        WorkerState.objects.update_or_create(pk=1, defaults={"rules_version": PIPELINE_VERSION})
+
+    def _run(self, effect):
+        with mock.patch.object(pipeline, "rebuild", side_effect=effect) as rebuild:
+            try:
+                run_full("adsblol", "FAA sites seeded")
+            except (RuntimeError, Killed):
+                pass
+        return rebuild
+
+    def test_interrupted_rebuild_runs_again_after_the_restart(self):
+        flag_full("FAA sites seeded")
+        self._run(Killed)
+        WorkerState.objects.filter(pk=1).update(current="Rebuild: building legs: aircraft 3 of 9")
+        recover_interrupted()
+        state = WorkerState.get()
+        self.assertEqual((state.current, state.rebuild_retries), ("", 1))
+        self.assertEqual(full_reasons(), "the last full rebuild was interrupted by a restart")
+        with mock.patch.object(pipeline, "rebuild", return_value={}) as rebuild:
+            self.assertEqual(process_retry(), "full rebuild retry 1: ok")
+            self.assertIsNone(process_retry())
+        rebuild.assert_called_once()
+        state = WorkerState.get()
+        self.assertEqual((state.rebuild_retries, state.rebuild_retry_at, full_reasons()), (0, None, ""))
+        self.assertEqual(list(RebuildRun.objects.order_by("pk").values_list("ok", flat=True)), [False, True])
+
+    def test_repeated_interruptions_back_off_then_wait_for_the_night(self):
+        waits = []
+        for _ in range(5):
+            self._run(Killed)
+            recover_interrupted()
+            due = WorkerState.get().rebuild_retry_at
+            waits.append(due and round((due - timezone.now()).total_seconds() / 3600))
+        self.assertEqual(waits, [0, 2, 4, 8, None])
+        self.assertTrue(full_reasons())  # still pending for the overnight slot
+
+    def test_failure_is_retried_later_and_a_request_is_not_repeated_every_tick(self):
+        from tracker.management.commands.run_worker import tick
+        RebuildRequest.objects.create(source="adsblol")
+        noon = timezone.now().replace(hour=17, minute=0)  # outside the overnight and nightly slots
+        with mock.patch.object(pipeline, "rebuild", side_effect=RuntimeError("boom")) as rebuild:
+            with self.assertRaises(RuntimeError):
+                tick(now=noon, log=lambda *a: None)
+            WorkerState.objects.filter(pk=1).update(rebuild_retry_at=noon + timedelta(hours=1))
+            self.assertEqual(tick(now=noon + timedelta(minutes=1), log=lambda *a: None), "idle")
+        rebuild.assert_called_once()
+        self.assertIn("RuntimeError", full_reasons())
+
+    def test_interrupted_backfill_resumes_instead_of_a_separate_retry(self):
+        task = OpsTask.objects.create(kind=OpsTask.BACKFILL, status=OpsTask.RUNNING)
+        self._run(Killed)
+        recover_interrupted()
+        task.refresh_from_db()
+        self.assertEqual((task.status, WorkerState.get().rebuild_retry_at), (OpsTask.QUEUED, None))
+
+    def test_operations_page_shows_the_retry(self):
+        from django.contrib.auth.models import User
+        self._run(RuntimeError("boom"))
+        self.client.force_login(User.objects.create_superuser("root", password="x"))
+        self.assertContains(self.client.get("/operations/"), "full rebuild did not finish</span> retry 1 of 4")
+
+
 class PartialEqualsFullTests(TestCase):
     """A partial rebuild after a site change gives exactly what a full rebuild gives."""
 
@@ -192,6 +263,27 @@ class PartialEqualsFullTests(TestCase):
             site.save()
             return [(HOSP_B[0], HOSP_B[1], site.radius_m)]
         self._check(deactivate)
+
+    def test_full_rebuild_stopped_part_way_leaves_complete_figures(self):
+        self._ingest_all()
+        before = self._snapshot()
+        for step in ("build_legs_for_hex", "build_missions", "build_aggregates"):
+            with mock.patch.object(pipeline, step, side_effect=Killed):
+                with self.assertRaises(Killed):
+                    pipeline.rebuild("adsblol")
+            self.assertEqual(before, self._snapshot(), step)
+        # Stopped inside the mission build, after the old missions were deleted: they come back.
+        with mock.patch.object(pipeline, "_build_period_missions", side_effect=Killed):
+            with self.assertRaises(Killed):
+                pipeline.rebuild("adsblol")
+        self.assertEqual(before, self._snapshot())
+
+    def test_full_rebuild_drops_legs_with_no_retained_traces(self):
+        from tracker.models import RawTrace
+        self._ingest_all()
+        RawTrace.objects.filter(hex=OTHER).delete()
+        pipeline.rebuild("adsblol")
+        self.assertEqual(set(Leg.objects.values_list("hex", flat=True)), {MED})
 
     def test_far_away_change_touches_no_aircraft(self):
         self._ingest_all()

@@ -169,8 +169,9 @@ droplet setup from the original spec (about $7–8/month) is kept in `deploy/dro
   shares one run. Full rebuilds run on their own only overnight (`FULL_REBUILD_LOCAL_HOUR`, 2 am Chicago): after a
   deploy with new counting rules, after FAA sites are seeded, when a partial would touch more than
   `PARTIAL_MAX_SHARE` (40%) of aircraft, and every Sunday as a safety net. Admins see what is pending in a banner
-  (with **Run now** for a full rebuild), and each run with its step timings on the Operations page. Edits that change
-  no figures (a site's name, city, notes, social pages) need nothing. **Bump `PIPELINE_VERSION` in
+  (with **Run now** for a full rebuild). A full rebuild that fails is retried 1, 2, 4 and 8 hours later, and one cut
+  short by a restart (a deploy) runs again at once; the old figures stay in place until they
+  are replaced. Each run is listed with its step timings on the Operations page. Edits that change no figures (a site's name, city, notes, social pages) need nothing. **Bump `PIPELINE_VERSION` in
   `tracker/inference/pipeline.py` with any change to legs, discovery, missions or aggregates.**
 - Confirm/reject refreshes missions and aggregates immediately.
 
