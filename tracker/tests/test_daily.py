@@ -55,7 +55,10 @@ class DailySummaryTests(TestCase):
         self.assertEqual(s.busiest_aircraft[0], a)
         self.assertEqual(s.busiest_hospital[0], self.hosp_a)  # the scene patient went to Hospital A
         self.assertEqual(s.flew, 1)  # the news helicopter is never discovered
-        self.assertIsNotNone(s.legs.usual)
+        self.assertIsNone(s.legs.usual)  # too few days with data to say what is usual
+        for back in range(6, 16):
+            run(timezone.localdate() - timedelta(days=back))
+        self.assertIsNotNone(daily_summary("adsblol", Aircraft.VISIBLE).legs.usual)
         # Viewers only ever count confirmed aircraft: the discovered one drops out.
         s = daily_summary("adsblol", (Aircraft.CONFIRMED,))
         self.assertEqual((s.missions.value, s.busiest_aircraft), (0, None))
@@ -152,3 +155,56 @@ class CardRulesTests(TestCase):
         self.assertContains(r, "2 days ago")
         self.assertContains(r, 'class="ds-seg scene"')
         self.assertNotContains(r, "Reposition")
+
+
+class UsualDayTests(TestCase):
+    """"Vs usual" averages over the days that have data: a missing day is not a day without missions."""
+
+    def setUp(self):
+        self.day = timezone.localdate() - timedelta(days=2)
+        self.a = Aircraft.objects.create(tail_number="N1A", icao_hex="a00001", status=Aircraft.CONFIRMED,
+                                         operator=test_operator())
+
+    def fly(self, back, n=2):
+        from datetime import datetime, time
+
+        from tracker.inference.pipeline import local_tz
+        for i in range(n):
+            t = datetime.combine(self.day - timedelta(days=back), time(9 + i), tzinfo=local_tz())
+            Mission.objects.create(aircraft=self.a, source="adsblol", start_ts=t, end_ts=t + timedelta(minutes=30),
+                                   label="scene", confidence=0.8, rule_fired="t")
+
+    def missions(self, missing=()):
+        for back in range(-1, 30):
+            if back not in missing:
+                run(self.day - timedelta(days=back))
+        return daily_summary("adsblol", Aircraft.VISIBLE).missions
+
+    def test_every_day_there(self):
+        for back in range(29):
+            self.fly(back)
+        m = self.missions()
+        self.assertEqual((m.value, m.usual, m.label, m.usual_text), (2, 2, "about usual", "usual 2"))
+
+    def test_missing_days_do_not_lower_the_average(self):
+        for back in [0, *range(15, 29)]:  # 1 to 14 days before: nothing was ingested, so nothing is known
+            self.fly(back)
+        m = self.missions(missing=range(1, 15))
+        self.assertEqual((m.usual, m.label), (2, "about usual"))
+        self.assertEqual((m.usual_days, m.usual_text), (13, "usual 2 (13 days)"))  # the day before the gap ends in it
+
+    def test_an_ingested_day_without_missions_does_count(self):
+        for back in [0, *range(15, 29)]:
+            self.fly(back)
+        self.assertEqual(self.missions().usual, 1)
+
+    def test_a_half_ingested_day_is_left_out(self):
+        for back in range(29):
+            self.fly(back, 1 if back == 5 else 2)  # its evening is in the missing UTC day
+        self.assertEqual(self.missions(missing=[4]).usual_days, 26)  # days 5 and 4 need UTC day 4
+
+    def test_too_few_days_to_compare(self):
+        for back in range(29):
+            self.fly(back)
+        m = self.missions(missing=range(7, 30))
+        self.assertEqual((m.value, m.usual, m.label, m.usual_text), (2, None, "", ""))

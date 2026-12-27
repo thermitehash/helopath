@@ -2,7 +2,8 @@
 
 ADS-B history arrives one UTC day at a time, and a local (Central) day spans two UTC days, so the day summarised is
 the latest local date D whose UTC days D and D+1 have both been ingested. Each headline figure is compared with the
-average day over the previous BASELINE_DAYS days.
+average day over the previous BASELINE_DAYS days. Only days with data count toward that average (a missing day is not a
+day without flights), and with fewer than BASELINE_MIN_DAYS of them there is no comparison.
 """
 
 from collections import Counter
@@ -17,6 +18,7 @@ from .periods import flights_q
 from .resolution import landing_rate
 
 BASELINE_DAYS = 28
+BASELINE_MIN_DAYS = 7
 QUIET_DAYS = 30          # a confirmed aircraft unseen this long is listed as gone quiet...
 QUIET_SHOW_DAYS = 7      # ...for this many days, then drops off (long-quiet aircraft are usually retired or sold)
 LOOK_BACK_DAYS = 10  # how far back to look for a fully ingested day
@@ -28,16 +30,22 @@ def _window(day, days=1):
     return start, datetime.combine(day + timedelta(days=days), time.min, tzinfo=tz)
 
 
+def days_with_data(source):
+    """The local days that are fully ingested, as a function: day -> bool."""
+    ok = set(IngestRun.objects.filter(source=source, status=IngestRun.OK).values_list("day", flat=True))
+    return lambda day: day in ok and day + timedelta(days=1) in ok
+
+
 def summary_day(source, today=None):
     """(the latest fully ingested local day or None, whether the most recent download failed)."""
     today = today or timezone.localdate()
     runs = IngestRun.objects.filter(source=source)
-    ok = set(runs.filter(status=IngestRun.OK).values_list("day", flat=True))
+    has_data = days_with_data(source)
     latest = runs.order_by("-day", "-pk").first()
     failed = bool(latest and latest.status == IngestRun.FAILED)
     for back in range(1, LOOK_BACK_DAYS + 1):
         day = today - timedelta(days=back)
-        if day in ok and day + timedelta(days=1) in ok:
+        if has_data(day):
             return day, failed
     return None, failed
 
@@ -47,6 +55,7 @@ class Change:
     """A day's figure against the average day before it."""
     value: float
     usual: float = None
+    usual_days: int = BASELINE_DAYS   # how many days the average is over
 
     @property
     def percent(self):
@@ -76,7 +85,9 @@ class Change:
 
     @property
     def usual_text(self):
-        return "" if self.usual is None else f"usual {self.usual:.0f}"
+        if self.usual is None:
+            return ""
+        return f"usual {self.usual:.0f}" + (f" ({self.usual_days} days)" if self.usual_days < BASELINE_DAYS else "")
 
 
 @dataclass
@@ -139,22 +150,28 @@ def daily_summary(source, statuses, today=None):
     today_missions = missions.filter(start_ts__gte=start, start_ts__lt=end)
     today_legs = legs.filter(start_ts__gte=start, start_ts__lt=end)
 
-    def per_day(qs):
-        days = Counter(local_day(ts) for ts in qs.filter(start_ts__gte=base_start, start_ts__lt=start)
-                       .values_list("start_ts", flat=True))
-        return sum(days.values()) / BASELINE_DAYS
+    has_data = days_with_data(source)
+    usual_days = {d for d in (day - timedelta(days=i) for i in range(1, BASELINE_DAYS + 1)) if has_data(d)}
+    comparable = len(usual_days) >= BASELINE_MIN_DAYS
 
-    s.missions = Change(today_missions.count(), per_day(missions))
+    def change(value, qs):
+        if not comparable:
+            return Change(value)
+        n = sum(local_day(ts) in usual_days for ts in qs.filter(start_ts__gte=base_start, start_ts__lt=start)
+                .values_list("start_ts", flat=True))
+        return Change(value, n / len(usual_days), len(usual_days))
+
+    s.missions = change(today_missions.count(), missions)
     labels = Counter(today_missions.values_list("label", flat=True))
     # The mission bar: patient missions and those whose direction is unknown; repositions are left out.
     s.by_label = {"scene": labels["scene"], "interfacility": labels["interfacility"],
                   "unknown": labels["unknown"] + labels["single_hospital_unresolved"]}
     s.days_old = ((today or timezone.localdate()) - day).days
-    s.legs = Change(today_legs.count(), per_day(legs))
+    s.legs = change(today_legs.count(), legs)
 
     rate, _, total = landing_rate(today_legs, source)
     s.rate = rate
-    if rate is not None:
+    if rate is not None and comparable:  # a share of the legs received, so days with part of the data do count
         usual, _, _ = landing_rate(legs.filter(start_ts__gte=base_start, start_ts__lt=start), source)
         s.rate_change = None if usual is None else round(100 * (rate - usual), 1)
     if s.legs.value:
