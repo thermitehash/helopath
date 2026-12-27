@@ -286,7 +286,7 @@ def auto_radius_ok(site, suggested, nearest):
 def auto_expand_radii(source, days=90):
     """Widen the radius of sites with repeated landings just outside it, within auto_radius_ok's limits. Only observed
     landings are evidence for that; lost signals nearby are left to an admin (the unresolved legs page lists them).
-    Re-derives the legs of aircraft that landed in the newly covered ring so they count at once.
+    Re-derives the legs of aircraft that flew from or to those sites, so they count at once.
     Returns [(site, old radius, new radius, legs just outside)]."""
     from datetime import timedelta
 
@@ -294,7 +294,7 @@ def auto_expand_radii(source, days=90):
     from django.contrib.auth import get_user_model
     from django.utils import timezone
 
-    from .inference.pipeline import build_legs
+    from .inference.pipeline import build_legs, hexes_near
     from . import rawstore
 
     if source != settings.PRIMARY_SOURCE:
@@ -320,9 +320,7 @@ def auto_expand_radii(source, days=90):
             LogEntry.objects.log_actions(user_id=owner.pk, queryset=[site], action_flag=CHANGE, single_object=True,
                                          change_message=f"Radius widened automatically {old} m -> {new} m "
                                                         f"({n} landings just outside)")
-    # Aircraft with unresolved landings now inside a widened radius: re-derive their legs.
-    hexes = {h for h, lat, lon in Leg.objects.filter(source=source, end_site__isnull=True)
-             .values_list("hex", "end_lat", "end_lon")
-             if any(haversine_m(s.lat, s.lon, lat, lon) <= new for s, _, new, _ in changes)}
+    # Aircraft that started or ended a leg near a widened site: re-derive their legs (departures count too).
+    hexes = hexes_near(source, [(s.lat, s.lon, new) for s, _, new, _ in changes])
     build_legs(source, hexes & rawstore.hexes(source))
     return changes

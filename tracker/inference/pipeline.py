@@ -36,7 +36,7 @@ from .legs import infer_legs, is_qualifying_visit
 
 # Bump when a change to the counting rules (legs, discovery, missions, aggregates) needs existing data rebuilt:
 # admins then see a "rebuild needed" banner after the deploy (tracker.rebuild_flag).
-PIPELINE_VERSION = 2
+PIPELINE_VERSION = 3  # 3: sites added or widened during a rebuild also count for departures and inferred bases
 
 log = logging.getLogger("tracker.inference")
 
@@ -292,7 +292,9 @@ def build_clusters(source, auto_sites=True):
         LandingCluster.objects.bulk_create(rows)
     from ..faa import auto_create_faa_sites
     if auto_sites and auto_create_faa_sites(source):
-        # Spots at FAA airports/heliports became sites and their legs were re-derived: cluster again.
+        # Spots at FAA airports/heliports became sites and their legs were re-derived: visits and inferred bases can
+        # now be at them, so look at those again before the missions are built, then cluster again.
+        run_discovery(source)
         return build_clusters(source, auto_sites=False)
     return len(rows)
 
