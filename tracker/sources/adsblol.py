@@ -3,6 +3,8 @@
 Format notes (verified against a real release, see docs/format-notes.md):
 - One release per UTC day, tag `vYYYY.MM.DD-planes-readsb-{prod,staging,mlatonly}-0`,
   split into parts `<tag>.tar.aa`, `.ab`, ... (sometimes a single `<tag>.tar`).
+- There is one repo per year (globe_history_2025, globe_history_2026, ...). The change-over is not exact: the 2026 repo
+  also holds days from mid-December 2025, so days near New Year are looked for in both.
 - The repo's PREFERRED_RELEASES.txt has one line per day: comma-separated part URLs.
 - Members: `./traces/<last 2 hex>/trace_full_<hex>.json`, lowercase hex, gzip bytes
   despite the .json name. Non-ICAO addresses are prefixed with `~` and are skipped.
@@ -26,7 +28,7 @@ from .base import ScanStats, TracePoint, load_trace, parse_readsb_trace, trace_m
 
 log = logging.getLogger("tracker.ingest")
 
-REPO = "adsblol/globe_history_2026"
+REPO = "adsblol/globe_history_{year}"
 PREFERRED_URL = "https://raw.githubusercontent.com/{repo}/main/PREFERRED_RELEASES.txt"
 DOWNLOAD_URL = "https://github.com/{repo}/releases/download/{tag}/{tag}.tar{suffix}"
 MEMBER_RE = re.compile(r"/traces/[0-9a-f~]{2}/trace_full_(~?[0-9a-f]{6})\.json$")
@@ -99,11 +101,17 @@ def parse_preferred(text: str) -> dict[date, list[str]]:
     return out
 
 
+def repos_for(day: date) -> list[str]:
+    """The repos that can hold a day, most likely first: its own year's, then the next year's for December days (it
+    opens early) or the previous year's for January days (in case the new one opens late)."""
+    years = [day.year] + ([day.year + 1] if day.month == 12 else [day.year - 1] if day.month == 1 else [])
+    return [REPO.format(year=y) for y in years]
+
+
 class AdsbLolAdapter:
     name = "adsblol"
 
-    def __init__(self, repo=REPO, local_parts=None):
-        self.repo = repo
+    def __init__(self, local_parts=None):
         self.local_parts = local_parts  # for tests and manual runs: list of local part files
         self.stats = ScanStats()
 
@@ -111,28 +119,32 @@ class AdsbLolAdapter:
     def resolve_parts(self, day: date) -> tuple[str, list]:
         if self.local_parts:
             return "local:" + ",".join(os.path.basename(str(p)) for p in self.local_parts), list(self.local_parts)
-        try:
-            with _open(PREFERRED_URL.format(repo=self.repo)) as r:
-                preferred = parse_preferred(r.read().decode())
+        repos = repos_for(day)
+        for repo in repos:
+            try:
+                with _open(PREFERRED_URL.format(repo=repo)) as r:
+                    preferred = parse_preferred(r.read().decode())
+            except urllib.error.URLError as e:
+                log.warning("could not read PREFERRED_RELEASES.txt of %s: %s", repo, e)
+                continue
             if day in preferred:
                 urls = preferred[day]
                 return TAG_RE.search(urls[0])[1], urls
-        except urllib.error.URLError as e:
-            log.warning("could not read PREFERRED_RELEASES.txt: %s", e)
         # Fallback: probe prod, then staging, for split parts.
-        for kind in ("prod", "staging"):
-            tag = f"v{day:%Y.%m.%d}-planes-readsb-{kind}-0"
-            urls = []
-            for suffix in (f".a{c}" for c in "abcdefghij"):
-                url = DOWNLOAD_URL.format(repo=self.repo, tag=tag, suffix=suffix)
-                try:
-                    _open(url).close()
-                except urllib.error.HTTPError:
-                    break
-                urls.append(url)
-            if urls:
-                return tag, urls
-        raise FileNotFoundError(f"no adsb.lol release found for {day}")
+        for repo in repos:
+            for kind in ("prod", "staging"):
+                tag = f"v{day:%Y.%m.%d}-planes-readsb-{kind}-0"
+                urls = []
+                for suffix in (f".a{c}" for c in "abcdefghij"):
+                    url = DOWNLOAD_URL.format(repo=repo, tag=tag, suffix=suffix)
+                    try:
+                        _open(url).close()
+                    except urllib.error.HTTPError:
+                        break
+                    urls.append(url)
+                if urls:
+                    return tag, urls
+        raise FileNotFoundError(f"no adsb.lol release found for {day} in {' or '.join(repos)}")
 
     # --- scanning --------------------------------------------------------------
     def scan_day(self, day: date, candidates: set[str], bbox: BBox) -> Iterator[str]:

@@ -4,7 +4,7 @@ from tracker.ingest import run_nightly
 
 
 class Command(BaseCommand):
-    help = "Nightly job: ingest any of the last 3 UTC days not yet done, process queued rebuilds, purge."
+    help = "Nightly job: ingest recent UTC days not yet done and some older missed ones, process queued rebuilds, purge."
 
     def add_arguments(self, parser):
         parser.add_argument("--source", default="adsblol")

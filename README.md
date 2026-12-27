@@ -63,7 +63,7 @@ python manage.py seed_sites APT_BASE.csv
 # 3. Backfill 90 days (resumable: days with a successful IngestRun are skipped). ~8-9 h.
 python manage.py backfill --days 90
 
-# Nightly: ingest missing recent days, process queued rebuilds, 120-day purge.
+# Nightly: ingest missing recent days and up to 10 older missed ones, process queued rebuilds, 120-day purge.
 python manage.py nightly
 
 # Background worker (production): runs nightly at 18:30 UTC plus Operations-page tasks.
