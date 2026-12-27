@@ -95,6 +95,9 @@ DISCOVERY_MIN_INFERRED_CONF = _env("DISCOVERY_MIN_INFERRED_CONF", 0.6)
 
 # Landing clusters.
 CLUSTER_RADIUS_M = _env("CLUSTER_RADIUS_M", 150.0)
+# An inferred base has moved when a different one explains at least MIN_GAIN more flying days, with MIN_DAYS or more days at each.
+BASE_MOVE_MIN_DAYS = _env("BASE_MOVE_MIN_DAYS", 10)
+BASE_MOVE_MIN_GAIN = _env("BASE_MOVE_MIN_GAIN", 6)
 BASE_POINT_RADIUS_M = _env("BASE_POINT_RADIUS_M", 300.0)  # base that is not (yet) a Site
 
 # Mission chaining.
