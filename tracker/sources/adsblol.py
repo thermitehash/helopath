@@ -10,6 +10,7 @@ Format notes (verified against a real release, see docs/format-notes.md):
   despite the .json name. Non-ICAO addresses are prefixed with `~` and are skipped.
 """
 import gzip
+import http.client
 import json
 import logging
 import os
@@ -44,26 +45,38 @@ def _open(url, offset=0):
 
 
 class ConcatStream:
-    """Read several URLs (or local files) back to back as one stream, resuming
-    an interrupted HTTP download with a Range request."""
+    """Read several URLs (or local files) back to back as one stream, resuming an interrupted HTTP download with a Range
+    request. A connection that closes early looks like the end of the file, so each part is also checked against its
+    Content-Length: a part that cannot be read in full raises."""
 
     def __init__(self, parts, retries=5):
         self.parts = list(parts)
         self.retries = retries
         self.idx = -1
         self.cur = None
-        self.offset = 0
+        self.offset = 0    # bytes read of the current part
+        self.size = None   # its full size, when the server says
         self.total = 0
 
     def _next_part(self):
         self.idx += 1
-        self.offset = 0
+        self.offset, self.size = 0, None
         if self.idx >= len(self.parts):
             self.cur = None
             return False
         p = self.parts[self.idx]
-        self.cur = open(p, "rb") if isinstance(p, Path) or not str(p).startswith("http") else _open(p)
+        if isinstance(p, Path) or not str(p).startswith("http"):
+            self.cur = open(p, "rb")
+        else:
+            self.cur = _open(p)
+            length = self.cur.headers.get("Content-Length")
+            self.size = int(length) if length else None
         return True
+
+    def _resume(self):
+        self.cur = _open(self.parts[self.idx], self.offset)
+        if self.offset and self.cur.status != 206:  # the whole file again: its bytes would be read twice
+            raise OSError(f"server did not resume part {self.idx} at offset {self.offset}")
 
     def read(self, n=-1):
         n = n if n and n > 0 else 1 << 20
@@ -72,14 +85,17 @@ class ConcatStream:
             if self.cur is None and not self._next_part():
                 return b""
             try:
+                if attempt:
+                    self._resume()
                 b = self.cur.read(n)
-            except (OSError, urllib.error.URLError) as e:
+                if not b and self.size is not None and self.offset < self.size:
+                    raise ConnectionError(f"part {self.idx} ended at {self.offset:,} of {self.size:,} bytes")
+            except (OSError, http.client.HTTPException) as e:
                 attempt += 1
                 if attempt > self.retries or not str(self.parts[self.idx]).startswith("http"):
                     raise
                 log.warning("stream interrupted at part %d offset %d (%s); resuming", self.idx, self.offset, e)
                 time.sleep(2**attempt)
-                self.cur = _open(self.parts[self.idx], self.offset)
                 continue
             if b:
                 self.offset += len(b)
@@ -87,6 +103,20 @@ class ConcatStream:
                 return b
             self.cur.close()
             self.cur = None
+
+
+class StrictTarInfo(tarfile.TarInfo):
+    """tarfile takes a damaged or missing header for the end of the archive, and stops without an error. Only the
+    end-of-archive marker (a block of zeros, which every adsb.lol release has) is a real end."""
+
+    @classmethod
+    def fromtarfile(cls, tar):
+        try:
+            return super().fromtarfile(tar)
+        except tarfile.EOFHeaderError:
+            raise
+        except tarfile.HeaderError as e:
+            raise tarfile.ReadError(f"archive is incomplete or damaged: {e}") from e
 
 
 def parse_preferred(text: str) -> dict[date, list[str]]:
@@ -129,6 +159,9 @@ class AdsbLolAdapter:
                 continue
             if day in preferred:
                 urls = preferred[day]
+                if TAG_RE.search(urls[0])[5] == "mlatonly":  # no ADS-B positions: far from the whole day
+                    log.warning("%s: %s only lists an MLAT-only release; looking elsewhere", day, repo)
+                    continue
                 return TAG_RE.search(urls[0])[1], urls
         # Fallback: probe prod, then staging, for split parts.
         for repo in repos:
@@ -139,12 +172,14 @@ class AdsbLolAdapter:
                     url = DOWNLOAD_URL.format(repo=repo, tag=tag, suffix=suffix)
                     try:
                         _open(url).close()
-                    except urllib.error.HTTPError:
+                    except urllib.error.HTTPError as e:
+                        if e.code != 404:  # a server error is not the end of the list of parts
+                            raise
                         break
                     urls.append(url)
                 if urls:
                     return tag, urls
-        raise FileNotFoundError(f"no adsb.lol release found for {day} in {' or '.join(repos)}")
+        raise FileNotFoundError(f"no full adsb.lol release found for {day} in {' or '.join(repos)}")
 
     # --- scanning --------------------------------------------------------------
     def scan_day(self, day: date, candidates: set[str], bbox: BBox) -> Iterator[str]:
@@ -152,7 +187,7 @@ class AdsbLolAdapter:
         self.stats = st = ScanStats()
         st.release_used, parts = self.resolve_parts(day)
         stream = ConcatStream(parts)
-        with tarfile.open(fileobj=stream, mode="r|") as tar:
+        with tarfile.open(fileobj=stream, mode="r|", tarinfo=StrictTarInfo) as tar:
             for member in tar:
                 st.members_scanned += 1
                 if st.members_scanned % 5000 == 0:
