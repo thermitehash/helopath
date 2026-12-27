@@ -11,7 +11,7 @@ from django.urls import reverse
 
 from tracker import nasr, rawstore
 from tracker.management.commands.run_worker import tick
-from tracker.models import OpsTask, RawTrace, RebuildRequest, Site, WorkerState
+from tracker.models import IngestRun, OpsTask, RawTrace, RebuildRequest, Site, WorkerState
 from tracker.ops import recover_interrupted
 
 APT_CSV = ("SITE_TYPE_CODE,STATE_CODE,ARPT_ID,CITY,ARPT_NAME,FACILITY_USE_CODE,LAT_DECIMAL,LONG_DECIMAL,ELEV\n"
@@ -115,6 +115,28 @@ class WorkerTests(TestCase):
         b.refresh_from_db()
         r.refresh_from_db()
         self.assertEqual((b.status, r.status), (OpsTask.QUEUED, OpsTask.FAILED))
+
+    def _stop_backfill(self, task, day_done=False):
+        """The worker takes the task, maybe finishes a day, and is stopped."""
+        OpsTask.objects.filter(pk=task.pk).update(status=OpsTask.RUNNING, started_at=datetime.now(timezone.utc))
+        if day_done:
+            IngestRun.objects.create(day=NOON.date(), source="adsblol", status=IngestRun.OK)
+        recover_interrupted()
+        task.refresh_from_db()
+        return task.status
+
+    def test_backfill_that_keeps_stopping_the_worker_is_given_up(self):
+        task = OpsTask.objects.create(kind=OpsTask.BACKFILL)
+        self.assertEqual([self._stop_backfill(task) for _ in range(3)], ["queued", "queued", "failed"])
+        self.assertIn("stopped the worker 3 times in a row", task.log)
+        self.assertIsNotNone(task.finished_at)
+        with mock.patch("tracker.management.commands.run_worker.nightly_ok", return_value=True) as nightly:
+            tick(now=NOON.replace(hour=19), log=quiet)  # no longer held up
+        nightly.assert_called_once()
+
+    def test_backfill_that_finishes_days_between_restarts_goes_on(self):
+        task = OpsTask.objects.create(kind=OpsTask.BACKFILL)
+        self.assertEqual([self._stop_backfill(task, d) for d in (False, False, True, False, False, True)], ["queued"] * 6)
 
 
 class OperationsPageTests(TestCase):

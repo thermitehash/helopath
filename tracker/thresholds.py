@@ -128,6 +128,8 @@ NIGHTLY_CATCH_UP_DAYS = _env("NIGHTLY_CATCH_UP_DAYS", 10)
 # runs again straight away the first time. After the last retry it waits for the overnight slot.
 REBUILD_RETRY_FIRST_MIN = _env("REBUILD_RETRY_FIRST_MIN", 60)
 REBUILD_RETRY_MAX = _env("REBUILD_RETRY_MAX", 4)
+# A backfill is resumed after a worker restart, but given up after this many restarts in a row without a new day.
+BACKFILL_MAX_STOPS = _env("BACKFILL_MAX_STOPS", 3)
 # Rebuilds (tracker.rebuild_flag): recounts and partial rebuilds run this long after the last edit (several quick
 # edits share one run); a partial touching more than this share of aircraft waits for the overnight full rebuild.
 QUICK_UPDATE_DELAY_S = _env("QUICK_UPDATE_DELAY_S", 120)
