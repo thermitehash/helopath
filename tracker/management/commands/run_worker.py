@@ -4,7 +4,8 @@ Every 30 s it records a heartbeat, runs the oldest queued Operations task, and o
 (after NIGHTLY_UTC_HOUR:NIGHTLY_UTC_MINUTE) runs the nightly ingest. A failed nightly is retried with a decaying
 rate (NIGHTLY_RETRY_FIRST_MIN, then doubling, at most NIGHTLY_RETRY_MAX times). A full rebuild queued by an
 admin runs straight away; recounts and partial rebuilds run on their own shortly after the edits that
-need them, and pending full rebuilds (plus a weekly one) overnight (tracker.rebuilds).
+need them, and pending full rebuilds (plus a weekly one) overnight (tracker.rebuilds). A full rebuild that fails or
+is cut short by a restart is retried on its own.
 """
 import time
 from datetime import timedelta
@@ -18,7 +19,7 @@ from tracker.ingest import process_rebuild_requests, run_nightly, utc_today
 from tracker.models import OpsTask, RebuildRequest, WorkerState
 from tracker.ops import recover_interrupted, run_task
 from tracker.places import fill_site_places, suggest_pending
-from tracker.rebuilds import process_overnight, process_quick
+from tracker.rebuilds import process_overnight, process_quick, process_retry
 
 
 def next_retry_at(started, retries_done):
@@ -47,6 +48,10 @@ def tick(now=None, log=print):
     quick = process_quick(now)
     if quick:
         return f"quick update: {quick}"
+
+    retried = process_retry(now)
+    if retried:
+        return retried
 
     overnight = process_overnight(now)
     if overnight:

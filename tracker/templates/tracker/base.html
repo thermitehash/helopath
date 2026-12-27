@@ -35,7 +35,7 @@
 <main class="{% block main_class %}{% endblock %}">
   {% if rebuild_banner %}{% if rebuild_banner.0 == "running" %}
   <div class="rebuild-banner running" role="status" data-status-url="{% url 'rebuild_status' %}">
-    <span>{{ rebuild_banner.3 }} in progress: <strong class="rebuild-step">{{ rebuild_banner.1 }}</strong>. Figures are incomplete until it finishes.</span>
+    <span>{{ rebuild_banner.3 }} in progress: <strong class="rebuild-step">{{ rebuild_banner.1 }}</strong>. Figures may be a mix of old and new until it finishes.</span>
     <div class="rebuild-progress">
       <span class="spinner" aria-hidden="true"></span>
       <div class="bar" role="progressbar" aria-label="Rebuild progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ rebuild_banner.2 }}"><div class="fill" style="width:{{ rebuild_banner.2 }}%"></div></div>

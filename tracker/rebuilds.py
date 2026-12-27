@@ -10,7 +10,7 @@ from django.utils import timezone
 from . import rawstore
 from .inference import pipeline
 from .models import PendingRebuild, RebuildRun, WorkerState
-from .rebuild_flag import full_reasons, pending, rebuild_queued
+from .rebuild_flag import flag_full, full_reasons, pending, rebuild_queued
 
 
 def _timed(kind, reason, progress=None):
@@ -42,17 +42,45 @@ def _timed(kind, reason, progress=None):
     return step, finish
 
 
+def schedule_retry(reason, interrupted=False, now=None):
+    """A full rebuild did not finish: keep it pending, and set when to try again (REBUILD_RETRY_*). One cut short by a
+    restart runs again at once the first time. After REBUILD_RETRY_MAX retries it waits for the overnight slot.
+    Returns when the retry is due, or None."""
+    now = now or timezone.now()
+    done = WorkerState.get().rebuild_retries
+    flag_full(reason)
+    if done >= settings.REBUILD_RETRY_MAX:
+        WorkerState.objects.filter(pk=1).update(rebuild_retry_at=None)
+        return None
+    wait = timedelta(0) if interrupted and not done else timedelta(
+        minutes=settings.REBUILD_RETRY_FIRST_MIN * 2 ** done)
+    WorkerState.objects.filter(pk=1).update(rebuild_retries=done + 1, rebuild_retry_at=now + wait)
+    return now + wait
+
+
+def process_retry(now=None, progress=None):
+    """Run the full rebuild again when its retry is due. Returns what it did, or None."""
+    state = WorkerState.get()
+    if not state.rebuild_retry_at or (now or timezone.now()) < state.rebuild_retry_at:
+        return None
+    run_full(settings.PRIMARY_SOURCE, f"retry {state.rebuild_retries}: {full_reasons()}", progress)
+    return f"full rebuild retry {state.rebuild_retries}: ok"
+
+
 def run_full(source, reason, progress=None):
-    """Everything from the raw traces; applies whatever is pending and the current counting rules."""
+    """Everything from the raw traces; applies whatever is pending and the current counting rules. If it fails, a retry
+    is scheduled; if the worker is stopped part way, tracker.ops.recover_interrupted schedules one on restart."""
     rebuild_queued()
+    WorkerState.objects.filter(pk=1).update(rebuild_retry_at=None)  # this run replaces any waiting retry
     step, finish = _timed(PendingRebuild.FULL, reason, progress)
     try:
         stats = pipeline.rebuild(source, progress=step)
-    except Exception:
+    except Exception as e:
         finish(ok=False)
+        schedule_retry(f"the last full rebuild failed ({type(e).__name__})")
         raise
     finish(aircraft=len(rawstore.hexes(source)))
-    WorkerState.objects.filter(pk=1).update(last_full_rebuild=timezone.now())
+    WorkerState.objects.filter(pk=1).update(last_full_rebuild=timezone.now(), rebuild_retries=0)
     return stats
 
 

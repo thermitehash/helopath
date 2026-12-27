@@ -20,7 +20,6 @@ from ..coverage import build_coverage
 from ..geo import SiteIndex, haversine_m
 from ..models import (
     Aircraft,
-    CoverageCell,
     DismissedClusterMemory,
     LandingCluster,
     Leg,
@@ -257,7 +256,6 @@ def _cluster_key(lat, lon, coords):
 
 # --- landing clusters -----------------------------------------------------------------
 def build_clusters(source, auto_sites=True):
-    LandingCluster.objects.filter(source=source).delete()
     landings = Leg.objects.filter(
         source=source, end_state=Leg.LANDED, end_site__isnull=True, aircraft__status__in=Aircraft.VISIBLE
     ).order_by("end_ts", "id")
@@ -293,7 +291,9 @@ def build_clusters(source, auto_sites=True):
                 dismissed=any(haversine_m(lat, lon, d.lat, d.lon) <= settings.CLUSTER_RADIUS_M for d in dismissed),
             )
         )
-    LandingCluster.objects.bulk_create(rows)
+    with transaction.atomic():
+        LandingCluster.objects.filter(source=source).delete()
+        LandingCluster.objects.bulk_create(rows)
     from ..faa import auto_create_faa_sites
     if auto_sites and auto_create_faa_sites(source):
         # Spots at FAA airports/heliports became sites and their legs were re-derived: cluster again.
@@ -412,6 +412,7 @@ class HospitalVolumes:
         return vol(b) > vol(a)
 
 
+@transaction.atomic
 def build_missions(source):
     Mission.objects.filter(source=source).delete()
     max_gap = timedelta(hours=settings.MISSION_MAX_LEG_GAP_HOURS)
@@ -508,6 +509,7 @@ def _build_period_missions(source, aircraft, span, legs, volumes, max_gap):
 
 
 # --- aggregates -------------------------------------------------------------------------------
+@transaction.atomic
 def build_aggregates(source):
     MonthlyAggregate.objects.filter(source=source).delete()
     rows = []
@@ -598,16 +600,14 @@ def partial_rebuild(source, hexes, progress=None):
 
 
 def rebuild(source, progress=None):
-    """Drop and rebuild every derived table for one source from retained raw files. `progress(message)` is
-    called as it goes (for the admins' progress banner)."""
+    """Rebuild every derived table for one source from retained raw files. `progress(message)` is called as it goes
+    (for the admins' progress banner).
+
+    Nothing is cleared first: each aircraft's legs, then each later table, is replaced in its own transaction, so a
+    rebuild that is stopped part way leaves complete (if partly old) figures, never missing ones."""
     if progress:
-        progress("clearing derived tables")
-    with transaction.atomic():
-        MonthlyAggregate.objects.filter(source=source).delete()
-        CoverageCell.objects.filter(source=source).delete()
-        Mission.objects.filter(source=source).delete()
-        LandingCluster.objects.filter(source=source).delete()
-        Leg.objects.filter(source=source).delete()
+        progress("clearing out-of-date legs")
+    Leg.objects.filter(source=source).exclude(hex__in=rawstore.hexes(source)).delete()  # nothing retained any more
     stats = {"legs": build_legs(source, progress=progress)}
     if source == settings.PRIMARY_SOURCE:  # evaluation sources never create Aircraft rows
         stats.update(build_downstream(source, progress))
