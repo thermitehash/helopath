@@ -1,5 +1,6 @@
 """Run chores queued from the Operations page. Called by the background worker."""
 import io
+import resource
 import tempfile
 import traceback
 from pathlib import Path
@@ -16,16 +17,29 @@ from .rules import apply_auto_confirm_rules
 from .seed import seed_sites
 
 
-def _logger(task):
+def memory_note():
+    """This process's memory, for the worker's log: it runs in a small container, and one that is stopped for using too
+    much leaves no error behind."""
+    try:
+        now = int(Path("/proc/self/statm").read_text().split()[1]) * resource.getpagesize() // 2**20
+    except (OSError, ValueError, IndexError):  # not Linux
+        return ""
+    return f" [memory {now} MB, peak {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB]"
+
+
+def _logger(task, echo=None):
     def log(line):
+        if echo:
+            echo(f"task {task.pk} {task.kind}: {line}{memory_note()}")
         task.log += f"{timezone.now():%H:%M:%S} {line}\n"
         task.save(update_fields=["log"])
         WorkerState.objects.filter(pk=1).update(heartbeat=timezone.now(), current=f"{task.get_kind_display()}: {line}"[:200])
     return log
 
 
-def run_task(task: OpsTask):
-    log = _logger(task)
+def run_task(task: OpsTask, echo=None):
+    """Run one task. Its log is kept with the task; `echo` also gets each line (the worker's own log)."""
+    log = _logger(task, echo)
     task.status, task.started_at = OpsTask.RUNNING, timezone.now()
     task.save(update_fields=["status", "started_at"])
     try:
