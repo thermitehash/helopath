@@ -19,6 +19,11 @@ from `adsblol/globe_history_2026`, by streaming the archive with Python `tarfile
 - Release assets download from `github.com/.../releases/download/...` with HTTP Range support (206). A 4 GB
   stream got a TCP reset partway through on the first attempt, so the adapter resumes with a Range request.
 
+- A download that closes early gives no error by itself, and Python's `tarfile` treats a damaged header as the end of the
+  archive. So each part is checked against its `Content-Length`, and the scan must reach the end-of-archive marker (at
+  least two 512-byte blocks of zeros; checked on 2026-10-06, 11-15, 12-22 and 12-26).
+- `mlatonly` releases hold no ADS-B positions, so a day with nothing else counts as missing, not ingested.
+
 ## Archive layout
 
 Member order is not sorted. The first members are:
