@@ -68,6 +68,8 @@ python manage.py nightly
 
 # Background worker (production): runs nightly at 18:30 UTC plus Operations-page tasks.
 # A failed nightly is retried 1 h, 2 h, 4 h and 8 h later (NIGHTLY_RETRY_FIRST_MIN, NIGHTLY_RETRY_MAX).
+# The worker also compares days saved before imports checked their own size (last 90 days) with the release's size, and
+# imports the ones that were only partly read again (tracker/recheck.py).
 python manage.py run_worker
 
 # Full rebuild by hand (site edits apply on their own; threshold changes need this):

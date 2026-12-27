@@ -138,6 +138,24 @@ def repos_for(day: date) -> list[str]:
     return [REPO.format(year=y) for y in years]
 
 
+def release_size(day: date, tag: str):
+    """Total bytes of a release's parts as published now, or None if the release is no longer there."""
+    for repo in repos_for(day):
+        for suffixes in ([f".a{c}" for c in "abcdefghij"], [""]):  # split parts, or a single .tar
+            total = 0
+            for suffix in suffixes:
+                try:
+                    with _open(DOWNLOAD_URL.format(repo=repo, tag=tag, suffix=suffix)) as r:
+                        total += int(r.headers["Content-Length"])
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+                    break
+            if total:
+                return total
+    return None
+
+
 class AdsbLolAdapter:
     name = "adsblol"
 

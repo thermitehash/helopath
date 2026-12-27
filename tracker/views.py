@@ -1157,6 +1157,7 @@ def operations(request):
     from . import rawstore
     from .ingest import missing_days
     from .models import OpsTask, RebuildRun, WorkerState
+    from .recheck import unchecked_runs
 
     if request.method == "POST":
         kind = request.POST.get("kind")
@@ -1190,6 +1191,9 @@ def operations(request):
         "site_count": Site.objects.filter(is_active=True).count(),
         "hospital_count": Site.objects.filter(is_active=True, site_type=Site.HOSPITAL).count(),
         "missing_days": missing_days(SOURCE),
+        "unchecked_days": unchecked_runs(today).count(),
+        "uncheckable_days": IngestRun.objects.filter(source=SOURCE, status=IngestRun.OK,
+                                                     size_check=IngestRun.UNKNOWN).count(),
         "days_done": days_done, "days_target": days_target,
         "raw": rawstore.stats(SOURCE),
         "last_run": IngestRun.objects.filter(source=SOURCE).first(),

@@ -270,6 +270,11 @@ class IngestRun(models.Model):
     status = models.CharField(max_length=10, default=RUNNING)
     error = models.TextField(blank=True)
     started_at = models.DateTimeField(auto_now_add=True)
+    # Was the whole archive read? Imports check it as they go; ones saved before that existed are compared with the
+    # release's size afterwards (tracker.recheck). Blank: not checked yet.
+    COMPLETE, SHORT, UNKNOWN = "complete", "short", "unknown"
+    size_check = models.CharField(max_length=10, blank=True, choices=[
+        (COMPLETE, "Whole archive read"), (SHORT, "Partly read"), (UNKNOWN, "Release gone; cannot check")])
 
     class Meta:
         ordering = ["-day", "-started_at"]

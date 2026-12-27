@@ -36,6 +36,8 @@ def ingest_day(day: date, source="adsblol", adapter=None, infer=True):
             if source == settings.PRIMARY_SOURCE:
                 pipeline.build_downstream(source)
         run.status = IngestRun.OK
+        if source == settings.PRIMARY_SOURCE:
+            run.size_check = IngestRun.COMPLETE  # the adapter raises unless it reads the whole archive
     except Exception as e:  # recorded, then re-raised so the timer unit shows failure
         run.status = IngestRun.FAILED
         run.error = f"{type(e).__name__}: {e}"
@@ -64,7 +66,9 @@ def missing_days(source, today=None):
     ok = set(IngestRun.objects.filter(source=source, status=IngestRun.OK).values_list("day", flat=True))
     if not ok:
         return []
-    first = max(min(ok), today - timedelta(days=settings.BACKFILL_DAYS))
+    # A day found to be partly saved counts as ingested before: it must not drop out for being the oldest.
+    short = IngestRun.objects.filter(source=source, size_check=IngestRun.SHORT).values_list("day", flat=True)
+    first = max(min(ok.union(short)), today - timedelta(days=settings.BACKFILL_DAYS))
     days = (first + timedelta(days=i) for i in range((today - first).days - 1))
     return [d for d in days if d not in ok]
 
