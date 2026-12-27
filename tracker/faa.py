@@ -31,9 +31,9 @@ def auto_create_faa_sites(source):
     """Create a site for each landing spot within FAA_LINK_RADIUS_M of an FAA airport/heliport that is not a
     site yet, when a confirmed aircraft landed there. The site gets the FAA details, the spot's location
     (where the aircraft actually land), and is marked reviewed; the spots it covers leave the Cluster queue.
-    Legs of the aircraft that landed there are re-derived at once, so those landings count at the new sites
-    without a full rebuild. Returns the new sites."""
-    from .inference.pipeline import build_legs
+    Legs of every aircraft that started or ended a leg near one are re-derived at once, so its landings, lost
+    signals and departures count at the new sites without a full rebuild. Returns the new sites."""
+    from .inference.pipeline import build_legs, hexes_near
     from .places import clear_covered_clusters
     from .seed import default_radius
 
@@ -67,9 +67,7 @@ def auto_create_faa_sites(source):
                                          change_message=f"Created automatically from FAA {f.faa_id}")
         created.append(site)
     if created:
-        reach = {s.pk: max(s.radius_m, settings.CLUSTER_RADIUS_M) for s in created}
-        hexes = {h for h, lat, lon in unresolved.values_list("hex", "end_lat", "end_lon")
-                 if any(haversine_m(s.lat, s.lon, lat, lon) <= reach[s.pk] for s in created)}
+        hexes = hexes_near(source, [(s.lat, s.lon, s.radius_m) for s in created])
         build_legs(source, hexes & rawstore.hexes(source))  # only hexes whose traces are still kept
     return created
 
