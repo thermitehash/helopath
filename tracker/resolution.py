@@ -94,6 +94,7 @@ class Diagnosis:
     outside: int = 0     # legs ending outside the study area (not in total)
     counts: Counter = field(default_factory=Counter)
     near_sites: dict = field(default_factory=lambda: defaultdict(list))   # site -> [distance_m]
+    near_landings: dict = field(default_factory=lambda: defaultdict(list))  # the same, observed landings only
     bases: dict = field(default_factory=lambda: defaultdict(int))         # aircraft -> legs ending at its base
     spots: Counter = field(default_factory=Counter)                       # cluster -> legs
     rows: list = field(default_factory=list)                              # [UnresolvedLeg]
@@ -209,6 +210,8 @@ def diagnose(legs, source):
         elif near:
             category = "near_site"
             d.near_sites[near[0][1]].append(near[0][0])
+            if state == Leg.LANDED:
+                d.near_landings[near[0][1]].append(near[0][0])
         elif spot := clusters.within(lat, lon, settings.CLUSTER_RADIUS_M * 2):
             category = "unmatched_spot"
             d.spots[spot[0][1]] += 1
@@ -247,15 +250,17 @@ def category_metrics(d):
     return out
 
 
-def radius_suggestions(d, sites_index=None, min_legs=2, limit=25):
+def radius_suggestions(d, sites_index=None, min_legs=2, limit=25, landings_only=False):
     # (limit=None: all of them)
     """[(site, legs just outside, suggested radius, nearest other site distance)] busiest first.
 
     The suggestion covers 80% of the near misses, rounded up to 50 m, but stops short of half the distance to
-    the nearest other site so one site does not start taking another's landings."""
+    the nearest other site so one site does not start taking another's landings.
+
+    `landings_only` leaves out lost signals: where one was lost is not where the aircraft landed."""
     index = sites_index or SiteIndex(Site.objects.filter(is_active=True))
     out = []
-    for site, distances in d.near_sites.items():
+    for site, distances in (d.near_landings if landings_only else d.near_sites).items():
         if len(distances) < min_legs:
             continue
         distances.sort()
@@ -279,7 +284,8 @@ def auto_radius_ok(site, suggested, nearest):
 
 
 def auto_expand_radii(source, days=90):
-    """Widen the radius of sites with repeated landings just outside it, within auto_radius_ok's limits.
+    """Widen the radius of sites with repeated landings just outside it, within auto_radius_ok's limits. Only observed
+    landings are evidence for that; lost signals nearby are left to an admin (the unresolved legs page lists them).
     Re-derives the legs of aircraft that landed in the newly covered ring so they count at once.
     Returns [(site, old radius, new radius, legs just outside)]."""
     from datetime import timedelta
@@ -296,7 +302,7 @@ def auto_expand_radii(source, days=90):
     legs = Leg.objects.filter(source=source, aircraft__status__in=Aircraft.VISIBLE,
                               start_ts__gte=timezone.now() - timedelta(days=days))
     changes = []
-    for site, n, suggested, nearest in radius_suggestions(diagnose(legs, source), limit=None):
+    for site, n, suggested, nearest in radius_suggestions(diagnose(legs, source), limit=None, landings_only=True):
         if not auto_radius_ok(site, suggested, nearest):
             continue
         old = site.radius_m

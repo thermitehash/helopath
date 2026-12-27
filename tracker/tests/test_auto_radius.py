@@ -19,10 +19,10 @@ class AutoRadiusTests(TestCase):
         User.objects.create_superuser("root", password="x")
         self.a = Aircraft.objects.create(tail_number="N1", icao_hex="a00001", status=Aircraft.CONFIRMED, operator=test_operator())
 
-    def landings(self, lat, lon, dlats):
+    def landings(self, lat, lon, dlats, state=Leg.LANDED, **kw):
         for dlat in dlats:
             Leg.objects.create(hex="a00001", aircraft=self.a, source="adsblol", start_ts=NOW, end_ts=NOW,
-                               start_lat=40, start_lon=-89, end_lat=lat + dlat, end_lon=lon, end_state=Leg.LANDED)
+                               start_lat=40, start_lon=-89, end_lat=lat + dlat, end_lon=lon, end_state=state, **kw)
 
     def run_it(self):
         with mock.patch("tracker.rawstore.hexes", return_value={"a00001"}), \
@@ -40,6 +40,25 @@ class AutoRadiusTests(TestCase):
         self.assertIn("Radius widened automatically from 300 m to 850 m: 3 landings just outside", hosp.notes)
         self.assertTrue(LogEntry.objects.filter(object_id=str(hosp.pk), change_message__contains="widened").exists())
         rebuild_legs.assert_called_once_with("adsblol", {"a00001"})
+
+    def test_lost_signals_are_not_landings(self):
+        hosp = Site.objects.create(name="Hospital A", site_type=Site.HOSPITAL, lat=40.0, lon=-89.0, radius_m=300)
+        self.landings(40.0, -89.0, (0.006, 0.007, 0.0075), state=Leg.LOST, end_alt_ft=1100)
+        self.assertEqual(self.run_it()[0], [])
+        self.landings(40.0, -89.0, (0.004,))  # one landing is not a pattern
+        self.assertEqual(self.run_it()[0], [])
+        self.landings(40.0, -89.0, (0.004,))  # two are, and only they set the new radius (~445 m out)
+        self.run_it()
+        hosp.refresh_from_db()
+        self.assertEqual(hosp.radius_m, 500)
+
+    def test_lost_signals_are_still_suggested_to_an_admin(self):
+        from tracker.resolution import diagnose, radius_suggestions
+        hosp = Site.objects.create(name="Hospital A", site_type=Site.HOSPITAL, lat=40.0, lon=-89.0, radius_m=300)
+        self.landings(40.0, -89.0, (0.006, 0.007), state=Leg.LOST, end_alt_ft=1100)
+        d = diagnose(Leg.objects.all(), "adsblol")
+        self.assertEqual([s for s, *_ in radius_suggestions(d)], [hosp])
+        self.assertEqual(radius_suggestions(d, landings_only=True), [])
 
     def test_hospital_capped_at_1000(self):
         hosp = Site.objects.create(name="Hospital B", site_type=Site.HOSPITAL, lat=40.0, lon=-89.0, radius_m=300)
