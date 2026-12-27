@@ -19,6 +19,7 @@ from tracker.ingest import process_rebuild_requests, run_nightly, utc_today
 from tracker.models import OpsTask, RebuildRequest, WorkerState
 from tracker.ops import recover_interrupted, run_task
 from tracker.places import fill_site_places, suggest_pending
+from tracker.recheck import recheck_saved_days
 from tracker.rebuilds import process_overnight, process_quick, process_retry
 
 
@@ -87,6 +88,10 @@ def tick(now=None, log=print):
         if retry_at:
             return f"nightly retry {n} failed; retry {n + 1} at {retry_at:%H:%M} UTC"
         return f"nightly retry {n} failed; no more retries until the next nightly"
+
+    rechecked = recheck_saved_days(now, log=log)
+    if rechecked:
+        return rechecked
 
     # Spare time: suggest names for busy landing clusters (a few OpenStreetMap lookups per tick).
     looked_up = suggest_pending()
