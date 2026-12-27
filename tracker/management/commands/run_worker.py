@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from tracker.ingest import process_rebuild_requests, run_nightly, utc_today
 from tracker.models import OpsTask, RebuildRequest, WorkerState
-from tracker.ops import recover_interrupted, run_task
+from tracker.ops import memory_note, recover_interrupted, run_task
 from tracker.places import fill_site_places, suggest_pending
 from tracker.recheck import recheck_saved_days
 from tracker.rebuilds import process_overnight, process_quick, process_retry
@@ -41,6 +41,10 @@ def nightly_ok(log):
 def tick(now=None, log=print):
     """One iteration of the worker loop. Returns what it did (for tests and logs)."""
     now = now or timezone.now()
+
+    def progress(message):
+        log(f"rebuild: {message}{memory_note()}")
+
     state = WorkerState.get()
     state.heartbeat = now
     state.save(update_fields=["heartbeat"])
@@ -48,22 +52,22 @@ def tick(now=None, log=print):
     task = OpsTask.objects.filter(status=OpsTask.QUEUED).order_by("requested_at").first()
     if task:
         log(f"running task {task.pk} {task.kind}")
-        return f"task:{task.kind}:{run_task(task)}"
+        return f"task:{task.kind}:{run_task(task, echo=log)}"
 
     if RebuildRequest.objects.filter(processed_at__isnull=True).exists():
         WorkerState.objects.filter(pk=1).update(current="Rebuild")
-        process_rebuild_requests()
+        process_rebuild_requests(progress)
         return "rebuild"
 
-    quick = process_quick(now)
+    quick = process_quick(now, progress)
     if quick:
         return f"quick update: {quick}"
 
-    retried = process_retry(now)
+    retried = process_retry(now, progress)
     if retried:
         return retried
 
-    overnight = process_overnight(now)
+    overnight = process_overnight(now, progress)
     if overnight:
         return overnight
 

@@ -186,3 +186,16 @@ class RawStoreAndNasrTests(TestCase):
         self.assertEqual(nasr.URL.format(d=date(2025, 1, 23)),
                          "https://nfdc.faa.gov/webContent/28DaySub/extra/23_Jan_2025_APT_CSV.zip")
         self.assertEqual(nasr.extract_apt_base(APT_CSV), APT_CSV)
+
+
+class WorkerLogTests(TestCase):
+    def test_task_progress_and_memory_reach_the_worker_log(self):
+        """A worker stopped from outside records no error: its log must show how far it got, and its memory."""
+        from tracker.ops import run_task
+        task = OpsTask.objects.create(kind=OpsTask.BACKFILL)
+        lines = []
+        with mock.patch("tracker.ops.run_backfill", side_effect=lambda days, log: log("building legs: 1 of 2")):
+            run_task(task, echo=lines.append)
+        self.assertRegex(lines[0], rf"^task {task.pk} backfill: building legs: 1 of 2 \[memory \d+ MB, peak \d+ MB\]$")
+        task.refresh_from_db()
+        self.assertNotIn("memory", task.log)
