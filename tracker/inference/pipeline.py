@@ -21,6 +21,7 @@ from ..geo import SiteIndex, haversine_m
 from ..models import (
     Aircraft,
     DismissedClusterMemory,
+    EarlierBase,
     LandingCluster,
     Leg,
     Mission,
@@ -217,46 +218,26 @@ def run_discovery(source):
 
 
 def infer_bases(source):
-    """Inferred base = where the aircraft most often starts its first leg of the local day."""
+    """Inferred base = where the aircraft most often starts its first leg of the local day. When that has moved (see
+    bases.split_stays), the aircraft keeps the latest one, and the ones before it are kept with their dates, so its
+    earlier missions still start and end where it was based then."""
+    from .bases import base_stays
     for a in Aircraft.objects.all():
-        firsts = {}
-        legs = Leg.objects.filter(source=source, aircraft=a).select_related("start_site").defer(
-            "simplified_track").order_by("start_ts")
-        for leg in legs:
-            day = local_day(leg.start_ts)
-            # Only the current service period: a new period must not inherit the previous base.
-            if (a.active_from and day < a.active_from) or (a.retired and a.active_to and day > a.active_to):
-                continue
-            firsts.setdefault(day, leg)
-        if not firsts:
+        stays = base_stays(a, source)  # of the current period only: a new one must not inherit the previous base
+        if not stays:
+            EarlierBase.objects.filter(aircraft=a).delete()
             continue
-        votes = Counter()
-        order = {}
-        coords = defaultdict(list)
-        for leg in firsts.values():
-            if leg.start_site_id:
-                key = ("site", leg.start_site_id)
-            else:
-                key = ("pt", _cluster_key(leg.start_lat, leg.start_lon, coords))
-            votes[key] += 1
-            order.setdefault(key, len(order))
-            coords[key].append((leg.start_lat, leg.start_lon))
-        # A day that starts in a base's weather hangar counts for that base (when the base has votes too).
-        voted = [ref for kind, ref in votes if kind == "site"]
-        for hangar_id, base_id in Site.objects.filter(pk__in=voted, weather_hangar_id__in=voted).exclude(
-                weather_hangar_id=F("pk")).values_list("weather_hangar_id", "pk"):
-            if ("site", hangar_id) in votes:
-                votes[("site", base_id)] += votes.pop(("site", hangar_id))
-        kind, ref = max(votes, key=lambda k: (votes[k], -order[k]))
-        pts = coords[(kind, ref)]
-        if kind == "site":
-            site = Site.objects.get(pk=ref)
-            a.inferred_base, a.inferred_base_lat, a.inferred_base_lon = site, site.lat, site.lon
-        else:
-            a.inferred_base = None
-            a.inferred_base_lat = sum(p[0] for p in pts) / len(pts)
-            a.inferred_base_lon = sum(p[1] for p in pts) / len(pts)
-        a.save(update_fields=["inferred_base", "inferred_base_lat", "inferred_base_lon"])
+        sites = Site.objects.in_bulk([s.ref for s in stays if s.kind == "site"])
+        placed = [(sites.get(s.ref), s.lat, s.lon) if s.kind == "site" else (None, s.lat, s.lon) for s in stays]
+        placed = [(site, site.lat, site.lon) if site else (None, lat, lon) for site, lat, lon in placed]
+        with transaction.atomic():
+            EarlierBase.objects.filter(aircraft=a).delete()
+            EarlierBase.objects.bulk_create([
+                EarlierBase(aircraft=a, start=s.start if k else None, end=stays[k + 1].start - timedelta(days=1),
+                            base=placed[k][0], base_lat=placed[k][1], base_lon=placed[k][2])
+                for k, s in enumerate(stays[:-1])])
+            a.inferred_base, a.inferred_base_lat, a.inferred_base_lon = placed[-1]
+            a.save(update_fields=["inferred_base", "inferred_base_lat", "inferred_base_lon"])
 
 
 def _cluster_key(lat, lon, coords):

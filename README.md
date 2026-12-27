@@ -123,6 +123,9 @@ droplet setup from the original spec (about $7–8/month) is kept in `deploy/dro
   places where another adsb.lol receiver would help most.
 - `TracePoint` carries three extra fields beyond the spec's list: `new_leg` (flag 2), `stale` (flag 1) and
   `callsign`. Segmentation and hints need them.
+- An inferred base can move (`tracker/inference/bases.py`): when another one explains at least 6 more flying days, with
+  10 or more matching days at each. The earlier base is kept with its dates (`EarlierBase`, shown under Service history),
+  so missions before the move still start and end there. Shorter deployments are not a move.
 - When the inferred base is not a Site, the base is kept as coordinates and mission chaining uses a 300 m circle
   around it; the location also surfaces in the cluster queue.
 - Elevated pads: many hospital helipads are on rooftops, where transponders rarely report "ground" and coverage
