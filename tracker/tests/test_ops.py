@@ -195,7 +195,7 @@ class RawStoreAndNasrTests(TestCase):
         rawstore.put("adsblol", date(2026, 10, 1), "def456", b"\x1f\x8bother")
         rawstore.put("adsblol", date(2026, 10, 1), "def456", b"\x1f\x8breplaced")
         self.assertEqual(RawTrace.objects.count(), 3)
-        self.assertEqual(rawstore.traces_for_hex("adsblol", "abc123"), [b"\x1f\x8bday1", b"\x1f\x8bday2"])
+        self.assertEqual(list(rawstore.traces_for_hex("adsblol", "abc123")), [b"\x1f\x8bday1", b"\x1f\x8bday2"])
         self.assertEqual(rawstore.latest_for_hex("adsblol", "def456"), b"\x1f\x8breplaced")
         self.assertEqual(rawstore.hexes("adsblol"), {"abc123", "def456"})
         self.assertEqual(rawstore.purge_before("adsblol", date(2026, 10, 2), keep_hexes={"abc123"}), 1)
