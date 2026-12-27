@@ -122,6 +122,8 @@ NIGHTLY_UTC_MINUTE = _env("NIGHTLY_UTC_MINUTE", 30)
 # before the next regular nightly, which starts the count again. Only days not yet ingested are scanned again.
 NIGHTLY_RETRY_FIRST_MIN = _env("NIGHTLY_RETRY_FIRST_MIN", 60)
 NIGHTLY_RETRY_MAX = _env("NIGHTLY_RETRY_MAX", 4)
+# Older days that were missed are also ingested by the nightly, at most this many a night (about 6 minutes each).
+NIGHTLY_CATCH_UP_DAYS = _env("NIGHTLY_CATCH_UP_DAYS", 10)
 # A full rebuild that fails is retried the same way (1 h, 2 h, 4 h, 8 h); one cut short by a worker restart (a deploy)
 # runs again straight away the first time. After the last retry it waits for the overnight slot.
 REBUILD_RETRY_FIRST_MIN = _env("REBUILD_RETRY_FIRST_MIN", 60)

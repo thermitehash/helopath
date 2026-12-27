@@ -28,6 +28,15 @@ def next_retry_at(started, retries_done):
     return started + timedelta(minutes=settings.NIGHTLY_RETRY_FIRST_MIN * 2 ** retries_done)
 
 
+def nightly_ok(log):
+    """run_nightly, with an unexpected error counted as a failed night (so it is retried like one, not every tick)."""
+    try:
+        return run_nightly(log=log)
+    except Exception as e:
+        log(f"nightly error: {type(e).__name__}: {e}")
+        return False
+
+
 def tick(now=None, log=print):
     """One iteration of the worker loop. Returns what it did (for tests and logs)."""
     now = now or timezone.now()
@@ -61,7 +70,7 @@ def tick(now=None, log=print):
     due = (utc_now.hour, utc_now.minute) >= (settings.NIGHTLY_UTC_HOUR, settings.NIGHTLY_UTC_MINUTE)
     if due and state.last_nightly != utc_today():
         WorkerState.objects.filter(pk=1).update(current="Nightly ingest")
-        ok = run_nightly(log=log)
+        ok = nightly_ok(log)
         retry_at = None if ok else next_retry_at(now, 0)
         WorkerState.objects.filter(pk=1).update(
             last_nightly=utc_today(), current="", nightly_retries=0, nightly_retry_at=retry_at)
@@ -70,7 +79,7 @@ def tick(now=None, log=print):
     if state.nightly_retry_at and now >= state.nightly_retry_at:
         n = state.nightly_retries + 1
         WorkerState.objects.filter(pk=1).update(current=f"Nightly ingest (retry {n} of {settings.NIGHTLY_RETRY_MAX})")
-        ok = run_nightly(log=log)
+        ok = nightly_ok(log)
         retry_at = None if ok or n >= settings.NIGHTLY_RETRY_MAX else next_retry_at(now, n)
         WorkerState.objects.filter(pk=1).update(current="", nightly_retries=n, nightly_retry_at=retry_at)
         if ok:

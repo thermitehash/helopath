@@ -1,7 +1,7 @@
 """Nightly ingest orchestration (spec section 6)."""
 import logging
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from django.conf import settings
 from django.utils import timezone
@@ -54,6 +54,37 @@ def day_done(day, source):
     return IngestRun.objects.filter(day=day, source=source, status=IngestRun.OK).exists()
 
 
+RECENT_DAYS = 3  # the nightly always tries these; a failure there is retried within hours
+
+
+def missing_days(source, today=None):
+    """Days with no successful ingest, oldest first: from the first day ever ingested (or BACKFILL_DAYS ago, if later) to
+    the day before yesterday (yesterday's release may not be out yet)."""
+    today = today or utc_today()
+    ok = set(IngestRun.objects.filter(source=source, status=IngestRun.OK).values_list("day", flat=True))
+    if not ok:
+        return []
+    first = max(min(ok), today - timedelta(days=settings.BACKFILL_DAYS))
+    days = (first + timedelta(days=i) for i in range((today - first).days - 1))
+    return [d for d in days if d not in ok]
+
+
+def catch_up_days(source, today):
+    """Missed days older than RECENT_DAYS that are due another try tonight, oldest first, at most
+    NIGHTLY_CATCH_UP_DAYS. A day that keeps failing is tried again 1, 2, 4 and then every 7 days after its last
+    failure, so one with no release upstream does not take up every night."""
+    failed = {}
+    for day, at in IngestRun.objects.filter(source=source, status=IngestRun.FAILED).values_list("day", "started_at"):
+        failed.setdefault(day, set()).add(at.astimezone(timezone.get_fixed_timezone(0)).date())
+    due = []
+    for day in missing_days(source, today):
+        tries = failed.get(day)
+        wait = min(2 ** (len(tries) - 1), 7) if tries else 0
+        if day < today - timedelta(days=RECENT_DAYS) and (not tries or max(tries) + timedelta(days=wait) <= today):
+            due.append(day)
+    return due[:settings.NIGHTLY_CATCH_UP_DAYS]
+
+
 def process_rebuild_requests(progress=None):
     from .rebuilds import run_full
 
@@ -73,8 +104,6 @@ def utc_today():
 
 def run_backfill(days, source="adsblol", log=print):
     """Ingest the last `days` UTC days, skipping finished ones (resumable), then rebuild once."""
-    from datetime import timedelta
-
     today = utc_today()
     failures = 0
     for back in range(days, 0, -1):
@@ -98,12 +127,13 @@ def run_backfill(days, source="adsblol", log=print):
 
 
 def run_nightly(source="adsblol", log=print):
-    """Ingest any of the last 3 UTC days not yet done, process queued rebuilds, purge. True if all ok."""
-    from datetime import timedelta
-
+    """Ingest any of the last RECENT_DAYS UTC days not yet done, then older missed days (catch_up_days), process queued
+    rebuilds, purge. True if the recent days all went well; an older day that fails again is shown on the Operations
+    page and has its own, slower retries."""
     today = utc_today()
     ok = True
-    for back in (3, 2, 1):  # releases appear the following day; catch up on a missed night
+    older = catch_up_days(source, today)
+    for back in range(RECENT_DAYS, 0, -1):  # releases appear the following day; catch up on a missed night
         day = today - timedelta(days=back)
         if day_done(day, source):
             continue
@@ -113,6 +143,12 @@ def run_nightly(source="adsblol", log=print):
         except Exception as e:
             ok = False
             log(f"{day}: FAILED {e}")
+    for day in older:
+        try:
+            run = ingest_day(day, source)
+            log(f"{day} (missed earlier): kept {run.candidates_kept} in {run.duration_s:.0f} s")
+        except Exception as e:
+            log(f"{day} (missed earlier): FAILED {e}")
     rebuilt = process_rebuild_requests()
     if rebuilt:
         log(f"rebuilt: {', '.join(sorted(rebuilt))}")

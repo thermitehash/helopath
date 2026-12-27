@@ -5,6 +5,8 @@ from `adsblol/globe_history_2026`, by streaming the archive with Python `tarfile
 
 ## Releases
 
+- One repository per year (`globe_history_2025`, `globe_history_2026`, ...). The 2026 index also lists days from
+  2025-12-14 on (checked 2026-12-27), so days in December and January are looked for in both years' repositories.
 - One release per UTC day. Tag: `vYYYY.MM.DD-planes-readsb-{prod|staging|mlatonly}-0`.
   The tag date is the data date (the sample's `timestamp` is 2026-10-06 00:00:00 UTC).
 - Assets: `<tag>.tar.aa`, `<tag>.tar.ab`, ... Parts are split at exactly 2,000,000,000 bytes.
