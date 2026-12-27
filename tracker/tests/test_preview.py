@@ -38,6 +38,8 @@ class PreviewTests(tp.PipelineTests):
         before = self.everything()
         lines = self.run_preview()
         self.assertEqual(self.everything(), before)
+        self.assertIn("preview: departures that would get another site or none: {'on the ground': 2}", lines)
+        self.assertIn("preview: control: aircraft whose base differs from the rule before #73: 0", lines)
         self.assertIn("preview: done; stored figures unchanged: True", lines)
         self.assertIn("preview: control, nothing reset: missions gone, new, different from stored (0, 0, 0)", lines)
         # Two arrivals and the two departures that follow them.
@@ -77,7 +79,7 @@ class PreviewTests(tp.PipelineTests):
         with mock.patch.object(preview, "weak_sites", side_effect=ValueError("x")):
             self.assertTrue(preview.run_preview(lines.append))
         self.assertFalse(preview.run_preview(lines.append))
-        self.assertEqual(lines, ["preview failed: ValueError: x"])
+        self.assertEqual(lines[-1], "preview failed: ValueError: x")
 
 
 for _name in [n for n in dir(tp.PipelineTests) if n.startswith("test_")]:
