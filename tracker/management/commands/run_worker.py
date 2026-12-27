@@ -19,7 +19,6 @@ from tracker.ingest import process_rebuild_requests, run_nightly, utc_today
 from tracker.models import OpsTask, RebuildRequest, WorkerState
 from tracker.ops import memory_note, recover_interrupted, run_task
 from tracker.places import fill_site_places, suggest_pending
-from tracker.preview import run_preview
 from tracker.recheck import recheck_saved_days
 from tracker.rebuilds import process_overnight, process_quick, process_retry
 
@@ -132,7 +131,5 @@ class Command(BaseCommand):
                 did = "error"
             if opts["once"]:
                 return
-            if did.startswith("idle") and run_preview(self.stdout.write):
-                continue
             if did.startswith("idle") or did == "error":
                 time.sleep(30)
